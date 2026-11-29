@@ -26,19 +26,20 @@ public sealed class MobileSession(HttpClient http, IApiEndpointSettings settings
     public string? DisplayName { get; private set; }
     public event Action? Changed;
 
-    public async Task<MobileLoginResult> LoginAsync(string? username, string? password)
+    /// <summary>RF01 V5: el ingreso es con correo y contraseña.</summary>
+    public async Task<MobileLoginResult> LoginAsync(string? email, string? password)
     {
-        if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
-            return new(false, "Escribe usuario y contraseña.");
+        if (string.IsNullOrWhiteSpace(email) || string.IsNullOrEmpty(password))
+            return new(false, "Escribe correo y contraseña.");
         if (!TryBaseUrl(out var baseUrl, out var error))
             return new(false, error);
         try
         {
             using var response = await http.PostAsJsonAsync(
                 new Uri(new Uri(baseUrl + "/"), AuthRoutes.Login),
-                new LoginRequest(username.Trim(), password), Json);
+                new LoginRequest(email.Trim(), password), Json);
             if (response.StatusCode == HttpStatusCode.Unauthorized)
-                return new(false, "Usuario, contraseña o cuenta no válidos.");
+                return new(false, "Correo o contraseña incorrectos.");
             if (!response.IsSuccessStatusCode)
                 return new(false, "No se pudo iniciar sesión. Intenta de nuevo.");
             var login = await response.Content.ReadFromJsonAsync<LoginResponse>(Json);
@@ -167,7 +168,7 @@ public sealed class MobileSession(HttpClient http, IApiEndpointSettings settings
     {
         CurrentUser = new AuthenticatedUser(
             user.UserId, true, user.Role, user.Permissions.ToHashSet(StringComparer.Ordinal));
-        DisplayName = user.FullName;
+        DisplayName = user.Username;
         Changed?.Invoke();
     }
 

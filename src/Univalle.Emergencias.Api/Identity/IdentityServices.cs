@@ -32,7 +32,9 @@ public static class RolePermissions
                     PermissionCodes.ManageSupportContacts,
                     PermissionCodes.ConfigureOwnAvailability,
                     PermissionCodes.CoordinateAssignedIncident,
-                    PermissionCodes.ReceiveNotifications
+                    PermissionCodes.ReceiveNotifications,
+                    PermissionCodes.ReadInjurySummary,
+                    PermissionCodes.ManageIncidentReports
                 ]);
                 break;
             case UserRole.LiderBrigada:
@@ -49,7 +51,8 @@ public static class RolePermissions
 
     public static SessionUser ToSessionUser(UserAccount user) =>
         new(user.UserId, user.Username, user.FullName, user.Role,
-            For(user.Role).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+            For(user.Role).OrderBy(x => x, StringComparer.Ordinal).ToArray(),
+            user.Email, user.IsActive);
 }
 
 public static class PasswordCredentials
@@ -66,17 +69,32 @@ public static class PasswordCredentials
             password, user.PasswordSalt, Iterations, HashAlgorithmName.SHA256, HashSize);
     }
 
-    public static bool Verify(UserAccount user, string password)
+    public static bool Verify(UserAccount user, string password) =>
+        Verify(user.PasswordSalt, user.PasswordHash, user.PasswordIterations, password);
+
+    /// <summary>Calcula el hash para un registro pendiente sin crear todavía la cuenta.</summary>
+    public static (byte[] Salt, byte[] Hash, int Iterations) Create(string password)
     {
-        if (user.PasswordSalt.Length != SaltSize
-            || user.PasswordHash.Length != HashSize
-            || user.PasswordIterations < 100_000)
-        {
+        var salt = RandomNumberGenerator.GetBytes(SaltSize);
+        return (salt, Rfc2898DeriveBytes.Pbkdf2(
+            password, salt, Iterations, HashAlgorithmName.SHA256, HashSize), Iterations);
+    }
+
+    /// <summary>Deja la cuenta sin contraseña utilizable (cuenta eliminada).</summary>
+    public static void Invalidate(UserAccount user)
+    {
+        user.PasswordSalt = RandomNumberGenerator.GetBytes(SaltSize);
+        user.PasswordHash = RandomNumberGenerator.GetBytes(HashSize);
+        user.PasswordIterations = 0;
+    }
+
+    private static bool Verify(byte[] salt, byte[] hash, int iterations, string password)
+    {
+        if (salt.Length != SaltSize || hash.Length != HashSize || iterations < 100_000)
             return false;
-        }
         var actual = Rfc2898DeriveBytes.Pbkdf2(
-            password, user.PasswordSalt, user.PasswordIterations, HashAlgorithmName.SHA256, HashSize);
-        return CryptographicOperations.FixedTimeEquals(actual, user.PasswordHash);
+            password, salt, iterations, HashAlgorithmName.SHA256, HashSize);
+        return CryptographicOperations.FixedTimeEquals(actual, hash);
     }
 }
 
@@ -102,7 +120,10 @@ public static class BearerToken
     }
 }
 
-/// <summary>Consulta la sesión y el estado actual de la cuenta en cada solicitud.</summary>
+/// <summary>
+/// Consulta la sesión y la cuenta en cada solicitud. Una cuenta eliminada pierde el acceso;
+/// marcarla Inactiva no lo bloquea (RF03).
+/// </summary>
 public sealed class DatabaseIdentityContext(
     IHttpContextAccessor accessor,
     AppDbContext db,
@@ -120,7 +141,7 @@ public sealed class DatabaseIdentityContext(
             .SingleOrDefaultAsync(x => x.TokenHash == hash, cancellationToken);
         if (session is null || session.RevokedAtUtc is not null
             || session.ExpiresAtUtc <= clock.UtcNow
-            || !session.User.IsActive
+            || session.User.DeletedAtUtc is not null
             || !Enum.IsDefined(session.User.Role))
         {
             return null;
@@ -170,19 +191,28 @@ public sealed class SessionService(
 {
     private static readonly TimeSpan Lifetime = TimeSpan.FromHours(8);
 
+    /// <summary>RF01: ingreso con correo y contraseña. Una cuenta marcada Inactiva puede ingresar.</summary>
     public async Task<LoginResponse?> LoginAsync(
         LoginRequest request, CancellationToken cancellationToken = default)
     {
-        var username = request.Username?.Trim();
-        if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(request.Password))
+        var email = request.Email?.Trim();
+        if (string.IsNullOrWhiteSpace(email) || string.IsNullOrEmpty(request.Password))
             return null;
 
-        var normalized = username.ToUpperInvariant();
+        var normalized = email.ToUpperInvariant();
         var user = await db.Users.SingleOrDefaultAsync(
-            x => x.NormalizedUsername == normalized, cancellationToken);
-        if (user is null || !user.IsActive || !PasswordCredentials.Verify(user, request.Password))
+            x => x.NormalizedEmail == normalized, cancellationToken);
+        if (user is null || user.DeletedAtUtc is not null
+            || !PasswordCredentials.Verify(user, request.Password))
             return null;
 
+        return await CreateSessionAsync(user, "auth.login", cancellationToken);
+    }
+
+    /// <summary>Abre una sesión para una cuenta ya validada (ingreso o registro confirmado).</summary>
+    public async Task<LoginResponse> CreateSessionAsync(
+        UserAccount user, string auditAction, CancellationToken cancellationToken = default)
+    {
         var now = clock.UtcNow.ToUniversalTime();
         var token = BearerToken.Create();
         var expires = now.Add(Lifetime);
@@ -195,7 +225,7 @@ public sealed class SessionService(
             ExpiresAtUtc = expires
         });
         await audit.RecordAsync(new AuditWriteRequest(
-            user.UserId, AuditActorKind.User, "auth.login", "UserAccount", user.UserId),
+            user.UserId, AuditActorKind.User, auditAction, "UserAccount", user.UserId),
             cancellationToken);
         return new LoginResponse(token, expires, RolePermissions.ToSessionUser(user));
     }

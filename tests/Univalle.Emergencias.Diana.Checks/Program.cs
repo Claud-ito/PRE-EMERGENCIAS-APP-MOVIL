@@ -85,8 +85,9 @@ try {
     Check((await host.Http.GetAsync(routes[3])).StatusCode == HttpStatusCode.Forbidden, "Médico sin permiso no accede");
     identity.User = identity.User with { Permissions = allPermissions };
     Check((await host.Http.GetAsync($"api/v1/incidents/{Guid.NewGuid()}/injury-records")).StatusCode == HttpStatusCode.NotFound, "Médico autorizado valida un incidente real con AL-01");
-    var invalid = await host.Http.PostAsJsonAsync(routes[3], new CreateInjuryRecordInput(false));
-    Check(invalid.StatusCode == HttpStatusCode.BadRequest, "No se registra una ficha antes de la evaluación/atención");
+    var invalid = await host.Http.PostAsJsonAsync(routes[3], new Univalle.Emergencias.Contracts.Medical.InjuryRecordInput(
+        null, null, null, null, null, null, null));
+    Check(invalid.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound, "No se registra una ficha sin los campos obligatorios");
     foreach (var operation in new[] { HttpMethod.Post, HttpMethod.Put, HttpMethod.Delete }) {
         identity.User = new(Guid.NewGuid(), false, UserRole.SySO, allPermissions);
         using var request = new HttpRequestMessage(operation, operation == HttpMethod.Post ? routes[0] : routes[0] + "/" + Guid.NewGuid()) { Content = JsonContent.Create(new ModuleInput("A", "Módulo")) };

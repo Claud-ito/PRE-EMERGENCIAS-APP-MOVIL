@@ -101,10 +101,10 @@ public sealed class IncidentQueries(AppDbContext db, ILocationCatalog locations)
         var module = await locations.GetModuleAsync(incident.ModuleId, cancellationToken);
         var floor = await locations.GetFloorAsync(incident.FloorId, cancellationToken);
         var reporterIds = incident.Reports.Select(report => report.ReporterUserId).Distinct().ToList();
-        // El coordinador identifica a cada informante por nombre (también si su cuenta ya está inactiva).
+        // El coordinador identifica a cada informante por su nombre de usuario (también si la cuenta se eliminó).
         var reporters = await db.Users.AsNoTracking()
             .Where(user => reporterIds.Contains(user.UserId))
-            .Select(user => new { user.UserId, user.FullName, user.Username })
+            .Select(user => new { user.UserId, user.Username })
             .ToDictionaryAsync(user => user.UserId, cancellationToken);
         var callout = await db.Callouts.AsNoTracking()
             .Where(call => call.IncidentId == incident.IncidentId)
@@ -120,7 +120,7 @@ public sealed class IncidentQueries(AppDbContext db, ILocationCatalog locations)
                 report.Details,
                 report.ReportedAtUtc,
                 report.IsInitial,
-                reporters.GetValueOrDefault(report.ReporterUserId)?.FullName,
+                reporters.GetValueOrDefault(report.ReporterUserId)?.Username,
                 reporters.GetValueOrDefault(report.ReporterUserId)?.Username))
             .ToList();
 

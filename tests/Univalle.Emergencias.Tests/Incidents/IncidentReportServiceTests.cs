@@ -287,7 +287,8 @@ public sealed class IncidentReportServiceTests
         var queries = new IncidentQueries(db, harness.Locations);
         var card = Assert.Single(await queries.GetAssignedAsync(coordinator, default));
         var report = Assert.Single(card.Reports);
-        Assert.Equal("Testigo de prueba", report.ReporterName);
+        // V5: la identidad visible es el nombre de usuario.
+        Assert.Equal("testigo1", report.ReporterName);
         Assert.Equal("testigo1", report.ReporterUsername);
         Assert.Null(card.CalloutAtUtc);
 

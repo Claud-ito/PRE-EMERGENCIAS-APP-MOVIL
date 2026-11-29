@@ -30,7 +30,7 @@ public static class SuggestionDevelopmentSeeder
                 && db.Set<LocationModule>().Any(module =>
                     module.ModuleId == x.ModuleId && module.IsActive));
         var witness = await db.Users.AsNoTracking().SingleOrDefaultAsync(
-            x => x.NormalizedUsername == "TESTIGO.PRUEBA" && x.IsActive);
+            x => x.NormalizedUsername == "TESTIGO.PRUEBA" && x.DeletedAtUtc == null);
         if (floor is null || witness is null)
             throw new InvalidOperationException(
                 "Crea un módulo y piso activos y ejecuta --seed-development-users antes de preparar el cierre.");

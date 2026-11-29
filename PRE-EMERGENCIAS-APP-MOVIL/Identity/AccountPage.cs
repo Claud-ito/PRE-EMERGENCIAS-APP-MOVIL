@@ -5,7 +5,7 @@ namespace PRE_EMERGENCIAS_APP_MOVIL.Identity;
 public sealed class AccountPage : ContentPage
 {
     private readonly MobileSession _session;
-    private readonly Entry _username = new() { Placeholder = "Usuario" };
+    private readonly Entry _username = new() { Placeholder = "Correo", Keyboard = Keyboard.Email };
     private readonly Entry _password = new() { Placeholder = "Contraseña", IsPassword = true };
     private readonly Label _profile = new() { FontSize = 18 };
     private readonly Label _status = new() { HorizontalTextAlignment = TextAlignment.Center };

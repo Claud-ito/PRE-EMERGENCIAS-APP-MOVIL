@@ -10,8 +10,9 @@ public sealed class BrigadeUserDirectory(AppDbContext db) : IBrigadeUserDirector
     public async Task<IReadOnlyList<BrigadeUser>> GetAssignableUsersAsync(
         CancellationToken cancellationToken = default) =>
         await db.Users.AsNoTracking()
-            .Where(x => x.IsActive && (x.Role == UserRole.LiderBrigada || x.Role == UserRole.Brigadista))
-            .OrderBy(x => x.FullName)
-            .Select(x => new BrigadeUser(x.UserId, x.FullName, x.Role, x.IsActive))
+            // Activa/Inactiva es un estado personal (RF03 V5); solo se excluyen cuentas eliminadas.
+            .Where(x => x.DeletedAtUtc == null && (x.Role == UserRole.LiderBrigada || x.Role == UserRole.Brigadista))
+            .OrderBy(x => x.Username)
+            .Select(x => new BrigadeUser(x.UserId, x.Username, x.Role, true))
             .ToListAsync(cancellationToken);
 }

@@ -63,9 +63,9 @@ public sealed class CoordinationController(AppDbContext db, CalloutService calls
 
     [HttpGet("coordinators")]
     public Task<List<CoordinatorOption>> Coordinators(CancellationToken ct) =>
-        db.Users.Where(x => x.UserId != Actor && x.IsActive &&
+        db.Users.Where(x => x.UserId != Actor && x.DeletedAtUtc == null &&
             (x.Role == UserRole.SySO || x.Role == UserRole.Mantenimiento))
-            .OrderBy(x => x.FullName).Select(x => new CoordinatorOption(x.UserId, x.FullName)).ToListAsync(ct);
+            .OrderBy(x => x.Username).Select(x => new CoordinatorOption(x.UserId, x.Username)).ToListAsync(ct);
 
     [HttpGet("handoffs")]
     public Task<List<HandoffView>> History(CancellationToken ct) =>
@@ -79,7 +79,7 @@ public sealed class CoordinationController(AppDbContext db, CalloutService calls
         var incident = await db.Incidents.SingleOrDefaultAsync(x => x.IncidentId == id &&
             x.Status == IncidentStatuses.Active && x.CurrentCoordinatorUserId == Actor, ct);
         if (incident is null) return NotFound();
-        if (target.UserId == Actor || !await db.Users.AnyAsync(x => x.UserId == target.UserId && x.IsActive &&
+        if (target.UserId == Actor || !await db.Users.AnyAsync(x => x.UserId == target.UserId && x.DeletedAtUtc == null &&
             (x.Role == UserRole.SySO || x.Role == UserRole.Mantenimiento), ct)) return BadRequest();
         if (await db.Handoffs.AnyAsync(x => x.IncidentId == id && x.AcceptedAtUtc == null, ct)) return Conflict();
         incident.ConcurrencyStamp = Guid.NewGuid();

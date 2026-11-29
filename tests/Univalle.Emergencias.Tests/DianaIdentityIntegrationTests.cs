@@ -22,6 +22,10 @@ using Univalle.Emergencias.Contracts.Diana;
 using Univalle.Emergencias.Contracts.Identity;
 using Univalle.Emergencias.Contracts.Incidents;
 using Univalle.Emergencias.Contracts.Locations;
+using Univalle.Emergencias.Contracts.Medical;
+using Univalle.Emergencias.Contracts.Reports;
+using Univalle.Emergencias.Api.Reports;
+using Microsoft.Extensions.Options;
 using Univalle.Emergencias.Tests.Incidents;
 using Xunit;
 
@@ -75,8 +79,7 @@ public sealed class DianaIdentityIntegrationTests
         await f.SignInAsync(UserRole.SySO);
         var moduleA = await f.PostAsync<ModuleLocation>("api/v1/locations/modules", new ModuleInput("A", "Módulo A"));
         var moduleB = await f.PostAsync<ModuleLocation>("api/v1/locations/modules", new ModuleInput("B", "Módulo B"));
-        var leader = await f.PostAsync<UserView>("api/v1/users",
-            new CreateUserRequest("lider.nuevo", "lider.nuevo@example.test", "Líder real de ensayo", UserRole.LiderBrigada, DianaIdentityHost.Password));
+        var leader = await f.AddUserAsync("lider.nuevo", UserRole.LiderBrigada);
         var member = f.Users[UserRole.Brigadista];
         var directory = await f.GetAsync<BrigadeUser[]>("api/v1/brigades/users");
         Assert.Contains(directory, u => u.UserId == leader.UserId);
@@ -87,9 +90,15 @@ public sealed class DianaIdentityIntegrationTests
         foreach (var module in new[] { moduleA, moduleB }) {
             var status = await f.GetAsync<ModuleBrigadeStatus>($"api/v1/brigades/modules/{module.ModuleId}/leader");
             Assert.Equal(leader.UserId, status.Leader!.LeaderUserId);
-            Assert.Equal(leader.FullName, status.Leader.LeaderName);
+            Assert.Equal(leader.Username, status.Leader.LeaderName);
             Assert.Contains(status.Leader.Members, m => m.UserId == member && m.Specialty == "Evacuación");
         }
+        // RF03 V5: Activa/Inactiva no cambia la brigada; solo se elimina una cuenta Inactiva.
+        Assert.Equal(HttpStatusCode.Conflict, (await f.Http.DeleteAsync($"api/v1/users/{leader.UserId}")).StatusCode);
+        await f.SignInAsync(leader.Email);
+        await f.PutAsync<CurrentSessionResponse>(AuthRoutes.MyStatus, new UpdateMyStatusRequest(false));
+        await f.SignInAsync(UserRole.SySO);
+        Assert.Contains(await f.GetAsync<BrigadeUser[]>("api/v1/brigades/users"), u => u.UserId == leader.UserId);
         Assert.Equal(HttpStatusCode.NoContent, (await f.Http.DeleteAsync($"api/v1/users/{leader.UserId}")).StatusCode);
         Assert.DoesNotContain(await f.GetAsync<BrigadeUser[]>("api/v1/brigades/users"), u => u.UserId == leader.UserId);
         Assert.Null((await f.GetAsync<ModuleBrigadeStatus>($"api/v1/brigades/modules/{moduleA.ModuleId}/leader")).Leader);
@@ -121,26 +130,126 @@ public sealed class DianaIdentityIntegrationTests
             await db.SaveChangesAsync();
         }
         var route = $"api/v1/incidents/{incident}/injury-records";
+        var summaries = $"api/v1/incidents/{incident}/injury-summaries";
         foreach (var role in Enum.GetValues<UserRole>().Where(r => r != UserRole.Medico)) {
             await f.SignInAsync(role);
             Assert.Equal(HttpStatusCode.Forbidden, (await f.Http.GetAsync(route)).StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden,
-                (await f.Http.PostAsJsonAsync(route, new CreateInjuryRecordInput(true), DianaIdentityHost.Json)).StatusCode);
+                (await f.Http.PostAsJsonAsync(route, MedicalSamples.Input(), DianaIdentityHost.Json)).StatusCode);
+            var expected = role is UserRole.SySO or UserRole.Mantenimiento ? HttpStatusCode.OK : HttpStatusCode.Forbidden;
+            Assert.Equal(expected, (await f.Http.GetAsync(summaries)).StatusCode);
         }
         await f.SignInAsync(UserRole.Medico);
         Assert.Contains(await f.GetAsync<InjuryIncidentView[]>("api/v1/injury-records/incidents"), i => i.IncidentId == incident);
         Assert.Empty(await f.GetAsync<InjuryRecordView[]>(route));
         Assert.Equal(HttpStatusCode.BadRequest,
-            (await f.Http.PostAsJsonAsync(route, new CreateInjuryRecordInput(false), DianaIdentityHost.Json)).StatusCode);
+            (await f.Http.PostAsJsonAsync(route, MedicalSamples.Input() with { Age = 121 }, DianaIdentityHost.Json)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await f.Http.PostAsJsonAsync(route, MedicalSamples.Input() with { DamageLevel = null }, DianaIdentityHost.Json)).StatusCode);
+        InjuryRecordView? first = null;
         for (var i = 0; i < 2; i++) {
-            var record = await f.PostAsync<InjuryRecordView>(route, new { evaluatedOrAttended = true,
-                physicianUserId = f.Users[UserRole.SySO], createdAtUtc = DateTimeOffset.MinValue });
+            var record = await f.PostAsync<InjuryRecordView>(route, new { patientName = "Persona " + i, career = i == 0 ? "" : "Ingeniería",
+                age = 20 + i, damageLevel = "MedioGrave", injury = "Esguince", injuryDescription = "Tobillo derecho",
+                careType = "Interna", physicianUserId = f.Users[UserRole.SySO], createdAtUtc = DateTimeOffset.MinValue });
             Assert.Equal(f.Users[UserRole.Medico], record.PhysicianUserId);
             Assert.Equal(f.Clock.UtcNow, record.CreatedAtUtc);
+            first ??= record;
         }
+        Assert.Equal(InjuryRecordLimits.NotApplicableCareer, first!.Career);
         Assert.Equal(2, (await f.GetAsync<InjuryRecordView[]>(route)).Length);
+        var updated = await f.PutAsync<InjuryRecordView>($"{route}/{first.InjuryRecordId}",
+            MedicalSamples.Input() with { PatientName = "Persona corregida", DamageLevel = InjuryDamageLevel.Grave });
+        Assert.Equal("Persona corregida", updated.PatientName);
+        Assert.Equal(InjuryDamageLevel.Grave, updated.DamageLevel);
+        Assert.Equal(nameof(UserRole.Medico), updated.UpdatedByUsername);
+        var full = await f.GetAsync<InjuryRecordDocument>($"{route}/{first.InjuryRecordId}/document");
+        Assert.False(full.IsRestrictedView);
+        Assert.NotNull(full.InjuryDescription);
+        Assert.Equal("Atención", full.ModuleName);
         Assert.Equal(HttpStatusCode.NotFound,
-            (await f.Http.PostAsJsonAsync($"api/v1/incidents/{Guid.NewGuid()}/injury-records", new CreateInjuryRecordInput(true), DianaIdentityHost.Json)).StatusCode);
+            (await f.Http.PostAsJsonAsync($"api/v1/incidents/{Guid.NewGuid()}/injury-records", MedicalSamples.Input(), DianaIdentityHost.Json)).StatusCode);
+
+        // SySO/Mantenimiento: solo nombre, edad, nivel de daño, lesión y tipo de atención.
+        await f.SignInAsync(UserRole.Mantenimiento);
+        using (var raw = await f.Http.GetAsync(summaries)) {
+            var json = await raw.Content.ReadAsStringAsync();
+            Assert.DoesNotContain("career", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("injuryDescription", json, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(2, (await f.ReadAsync<InjuryRecordSummaryView[]>(raw)).Length);
+        }
+        var restricted = await f.GetAsync<InjuryRecordDocument>($"{route}/{first.InjuryRecordId}/document");
+        Assert.True(restricted.IsRestrictedView);
+        Assert.Null(restricted.Career);
+        Assert.Null(restricted.InjuryDescription);
+        Assert.Equal("Persona corregida", restricted.PatientName);
+        await f.SignInAsync(UserRole.Brigadista);
+        Assert.Equal(HttpStatusCode.Forbidden, (await f.Http.GetAsync($"{route}/{first.InjuryRecordId}/document")).StatusCode);
+    }
+
+    [Fact]
+    public async Task FinalReportIsCreatedOnceWhenTheSuggestionWindowClosesAndOnlyManualFieldsChange()
+    {
+        await using var f = await DianaIdentityHost.StartAsync();
+        await VerifyFinalReportAsync(f);
+    }
+
+    private static async Task VerifyFinalReportAsync(DianaIdentityHost f)
+    {
+        await f.SignInAsync(UserRole.SySO);
+        var module = await f.PostAsync<ModuleLocation>("api/v1/locations/modules", new ModuleInput("INF", "Informe"));
+        var floor = await f.PostAsync<FloorLocation>($"api/v1/locations/modules/{module.ModuleId}/floors", new FloorInput("Planta baja"));
+        var incident = Guid.NewGuid();
+        var closedAt = f.Clock.UtcNow;
+        await using (var scope = f.App.Services.CreateAsyncScope()) {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Incidents.Add(new Incident { IncidentId = incident, ModuleId = module.ModuleId, FloorId = floor.FloorId,
+                Type = IncidentType.PrimerosAuxilios, Status = IncidentStatuses.Closed, ClosedAtUtc = closedAt,
+                OpenedAtUtc = closedAt.AddHours(-1), InitialAlertEventId = Guid.NewGuid(), ConcurrencyStamp = Guid.NewGuid() });
+            db.IncidentReports.Add(new IncidentReport { ReportId = Guid.NewGuid(), IncidentId = incident,
+                ReporterUserId = f.Users[UserRole.ComunidadTestigo], ClientRequestId = Guid.NewGuid(),
+                Type = IncidentType.PrimerosAuxilios, ModuleId = module.ModuleId, FloorId = floor.FloorId,
+                ReportedAtUtc = closedAt.AddHours(-1), IsInitial = true });
+            await db.SaveChangesAsync();
+        }
+        await f.SignInAsync(UserRole.Medico);
+        await f.PostAsync<InjuryRecordView>($"api/v1/incidents/{incident}/injury-records", MedicalSamples.Input());
+        Assert.Equal(HttpStatusCode.Forbidden, (await f.Http.GetAsync(IncidentFinalReportRoutes.Base)).StatusCode);
+
+        // Mientras el buzón de 6 horas siga abierto no hay informe.
+        await f.SignInAsync(UserRole.SySO);
+        f.Clock.Now = closedAt.AddHours(6).AddMinutes(-1);
+        await f.SignInAsync(UserRole.SySO);
+        Assert.Empty(await f.GetAsync<IncidentFinalReportCard[]>(IncidentFinalReportRoutes.Base));
+        f.Clock.Now = closedAt.AddHours(6);
+        await f.SignInAsync(UserRole.SySO);
+        var card = Assert.Single(await f.GetAsync<IncidentFinalReportCard[]>(IncidentFinalReportRoutes.Base));
+        Assert.Equal("Informe", card.ModuleName);
+        Assert.Equal("Planta baja", card.FloorName);
+        Assert.False(card.HasManualContent);
+        await using (var scope = f.App.Services.CreateAsyncScope())
+            Assert.Equal(0, await scope.ServiceProvider.GetRequiredService<IncidentFinalReportService>().EnsureDueReportsAsync());
+        Assert.Single(await f.GetAsync<IncidentFinalReportCard[]>(IncidentFinalReportRoutes.Base));
+
+        var report = await f.GetAsync<IncidentFinalReportView>(IncidentFinalReportRoutes.Report(card.ReportId));
+        Assert.Equal(IncidentFinalReportRules.InstitutionalContext, report.InstitutionalContext);
+        Assert.Equal(nameof(UserRole.ComunidadTestigo), report.ReportedByUsername);
+        Assert.Equal(closedAt, report.IncidentClosedAtUtc);
+        var person = Assert.Single(report.InvolvedPersons);
+        Assert.Equal(MedicalSamples.Input().PatientName, person.PatientName);
+
+        // Sin bloqueo de 24 horas: se edita días después.
+        f.Clock.Now = closedAt.AddDays(3);
+        await f.SignInAsync(UserRole.Mantenimiento);
+        var saved = await f.PutAsync<IncidentFinalReportView>(IncidentFinalReportRoutes.Report(card.ReportId),
+            new { description = " Caída en escalera ", consequences = "Esguince", cause = "Piso mojado",
+                actionsTaken = "Señalización", incidentType = "Incendio", reportedByUsername = "otro" });
+        Assert.Equal("Caída en escalera", saved.Description);
+        Assert.Equal(IncidentType.PrimerosAuxilios, saved.IncidentType);
+        Assert.Equal(nameof(UserRole.ComunidadTestigo), saved.ReportedByUsername);
+        Assert.Equal(nameof(UserRole.Mantenimiento), saved.UpdatedByUsername);
+        Assert.True(Assert.Single(await f.GetAsync<IncidentFinalReportCard[]>(IncidentFinalReportRoutes.Base)).HasManualContent);
+        Assert.Equal(HttpStatusCode.BadRequest, (await f.Http.PutAsJsonAsync(IncidentFinalReportRoutes.Report(card.ReportId),
+            new UpdateIncidentFinalReportRequest(new string('x', 4001), null, null, null), DianaIdentityHost.Json)).StatusCode);
     }
 
     [Fact]
@@ -161,6 +270,7 @@ public sealed class DianaIdentityIntegrationTests
         await f.SignInAsync(UserRole.Mantenimiento);
         var token = f.Http.DefaultRequestHeaders.Authorization;
         await f.SignInAsync(UserRole.SySO);
+        await f.MarkInactiveAsync(UserRole.Mantenimiento);
         Assert.Equal(HttpStatusCode.NoContent,
             (await f.Http.DeleteAsync($"api/v1/users/{f.Users[UserRole.Mantenimiento]}")).StatusCode);
         f.Http.DefaultRequestHeaders.Authorization = token;
@@ -173,6 +283,7 @@ public sealed class DianaIdentityIntegrationTests
         await using var f = await DianaIdentityHost.StartAsync(sqlServer: true);
         await VerifyBrigadesAsync(f);
         await VerifyInjuriesAsync(f);
+        await VerifyFinalReportAsync(f);
     }
 }
 
@@ -215,6 +326,10 @@ internal sealed class DianaIdentityHost : IAsyncDisposable
         builder.Services.AddScoped<IBrigadeUserDirectory, BrigadeUserDirectory>();
         builder.Services.AddScoped<IIncidentReader, EfIncidentReader>();
         builder.Services.AddDianaModules();
+        builder.Services.AddScoped<IncidentFinalReportService>();
+        builder.Services.AddScoped<AccountRegistrationService>();
+        builder.Services.AddSingleton<IVerificationEmailSender, LoggingVerificationEmailSender>();
+        builder.Services.AddSingleton(Options.Create(new RegistrationSettings { InstitutionalEmailDomains = ["example.test"] }));
         var clock = new BrigadeClock(); builder.Services.AddSingleton<IServerClock>(clock);
         foreach (var (value, i) in new[] { "Primeros auxilios", "Evacuación", "Extinción de fuegos" }.Select((v, i) => (v, i)))
             builder.Configuration[$"Diana:BrigadeSpecialties:{i}"] = value;
@@ -236,9 +351,28 @@ internal sealed class DianaIdentityHost : IAsyncDisposable
         }
         await db.SaveChangesAsync(); return host;
     }
-    internal async Task SignInAsync(UserRole role) {
-        var login = await PostAsync<LoginResponse>("api/v1/auth/login", new LoginRequest(role.ToString(), Password));
+    internal Task SignInAsync(UserRole role) => SignInAsync(role + "@example.test");
+    internal async Task SignInAsync(string email) {
+        var login = await PostAsync<LoginResponse>("api/v1/auth/login", new LoginRequest(email, Password));
         Http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", login.AccessToken);
+    }
+    internal async Task<UserAccount> AddUserAsync(string username, UserRole role) {
+        await using var scope = App.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var user = new UserAccount { UserId = Guid.NewGuid(), Username = username, NormalizedUsername = username.ToUpperInvariant(),
+            Email = username + "@example.test", NormalizedEmail = (username + "@example.test").ToUpperInvariant(),
+            FullName = username, Role = role, CreatedAtUtc = Clock.UtcNow, UpdatedAtUtc = Clock.UtcNow, EmailVerifiedAtUtc = Clock.UtcNow };
+        PasswordCredentials.Set(user, Password); db.Users.Add(user); await db.SaveChangesAsync();
+        return user;
+    }
+    internal async Task MarkInactiveAsync(UserRole role) {
+        await using var scope = App.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var user = await db.Users.SingleAsync(x => x.UserId == Users[role]);
+        user.IsActive = false; user.DeactivatedAtUtc = Clock.UtcNow; await db.SaveChangesAsync();
+    }
+    internal async Task<T> PutAsync<T>(string route, object input) {
+        using var response = await Http.PutAsJsonAsync(route, input, Json); return await ReadAsync<T>(response);
     }
     internal async Task<T> PostAsync<T>(string route, object input) {
         using var response = await Http.PostAsJsonAsync(route, input, Json); return await ReadAsync<T>(response);

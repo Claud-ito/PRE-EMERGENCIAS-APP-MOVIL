@@ -80,10 +80,27 @@ public static class AccountBootstrapper
             FullName = fullName,
             Role = role,
             CreatedAtUtc = now,
-            UpdatedAtUtc = now
+            UpdatedAtUtc = now,
+            // Las cuentas de consola se crean con un correo ya conocido por el equipo.
+            EmailVerifiedAtUtc = now
         };
         PasswordCredentials.Set(user, password);
         db.Users.Add(user);
+        // RF02 V5: toda cuenta administrativa figura en la lista de correos autorizados.
+        if (role != UserRole.ComunidadTestigo
+            && !await db.AuthorizedEmails.AnyAsync(x => x.NormalizedEmail == user.NormalizedEmail))
+        {
+            var authorization = new AuthorizedEmail
+            {
+                AuthorizedEmailId = Guid.CreateVersion7(now),
+                Email = email,
+                NormalizedEmail = user.NormalizedEmail,
+                CreatedAtUtc = now,
+                UpdatedAtUtc = now
+            };
+            authorization.SetRoles([role]);
+            db.AuthorizedEmails.Add(authorization);
+        }
         await audit.RecordAsync(new AuditWriteRequest(
             null, AuditActorKind.System, "user.bootstrap", "UserAccount", user.UserId));
     }

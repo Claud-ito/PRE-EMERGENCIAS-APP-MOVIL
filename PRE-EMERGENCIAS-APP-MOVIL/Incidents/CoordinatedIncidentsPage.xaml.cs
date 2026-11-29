@@ -279,9 +279,8 @@ public partial class CoordinatedIncidentsPage : ContentPage
 
     private static View BuildReport(IncidentReportView report)
     {
-        var who = report.ReporterName is null
-            ? $"informante {report.ReporterUserId.ToString()[..8]}"
-            : $"{report.ReporterName} ({report.ReporterUsername})";
+        var who = report.ReporterUsername ?? report.ReporterName
+            ?? $"informante {report.ReporterUserId.ToString()[..8]}";
         var line = $"{report.ReportedAtUtc.ToOffset(Bolivia):HH:mm:ss} · {SeverityName(report.PreliminarySeverity)}"
             + (report.IsInitial ? " · reporte inicial" : string.Empty)
             + $"\n{who}";

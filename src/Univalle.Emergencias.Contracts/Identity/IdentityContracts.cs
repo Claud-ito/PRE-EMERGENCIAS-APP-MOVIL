@@ -23,11 +23,18 @@ public static class PermissionCodes
     public const string ConfigureOwnAvailability = "availability.configure-own";
     public const string ReceiveNotifications = "notifications.receive";
     public const string RecordInjury = "injuries.record";
+    /// <summary>SySO/Mantenimiento: solo nombre, edad, nivel de daño, lesión y tipo de atención (RF10).</summary>
+    public const string ReadInjurySummary = "injuries.read-summary";
+    /// <summary>SySO/Mantenimiento: informe único del incidente (RF21).</summary>
+    public const string ManageIncidentReports = "incident-reports.manage";
     public const string ReadSuggestions = "suggestions.read";
     public const string WriteSuggestions = "suggestions.write";
 }
 
-/// <summary>Identidad resuelta por el servidor. IsActive debe consultarse para cada solicitud protegida.</summary>
+/// <summary>
+/// Identidad resuelta por el servidor. IsActive indica que la cuenta existe y su sesión es válida;
+/// el estado personal Activa/Inactiva de RF03 no bloquea el acceso.
+/// </summary>
 public sealed record AuthenticatedUser(
     Guid UserId,
     bool IsActive,

@@ -49,11 +49,21 @@ public sealed class BrigadeModuleAssignment
     public DateTimeOffset StartedAtUtc { get; set; }
     public DateTimeOffset? EndedAtUtc { get; set; }
 }
+/// <summary>Ficha de accidentado (RF10, AL V5). La registra y actualiza el médico.</summary>
 public sealed class InjuryRecord
 {
     public Guid InjuryRecordId { get; set; }
     public Guid IncidentId { get; set; }
     public Guid PhysicianUserId { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
-    public string? TestClinicalDraftJson { get; set; }
+    public string PatientName { get; set; } = "";
+    /// <summary>Carrera del accidentado o «No aplica».</summary>
+    public string Career { get; set; } = Univalle.Emergencias.Contracts.Medical.InjuryRecordLimits.NotApplicableCareer;
+    public int Age { get; set; }
+    public Univalle.Emergencias.Contracts.Medical.InjuryDamageLevel DamageLevel { get; set; }
+    public string Injury { get; set; } = "";
+    public string InjuryDescription { get; set; } = "";
+    public Univalle.Emergencias.Contracts.Medical.InjuryCareType CareType { get; set; }
+    public DateTimeOffset? UpdatedAtUtc { get; set; }
+    public Guid? UpdatedByUserId { get; set; }
 }

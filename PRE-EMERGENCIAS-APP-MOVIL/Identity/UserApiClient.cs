@@ -15,35 +15,51 @@ public sealed class UserApiClient(
         Converters = { new JsonStringEnumConverter() }
     };
 
-    public async Task<IReadOnlyList<UserView>> ListAsync(bool includeInactive)
+    /// <summary>RF03 V5: filtros por estado y rol y búsqueda por correo.</summary>
+    public async Task<IReadOnlyList<UserView>> ListAsync(
+        UserStatusFilter status = UserStatusFilter.All, UserRole? role = null, string? email = null)
     {
-        using var response = await SendAsync(
-            HttpMethod.Get, UserRoutes.Base + "?includeInactive=" + includeInactive.ToString().ToLowerInvariant());
+        var query = "?status=" + status;
+        if (role is not null) query += "&role=" + role;
+        if (!string.IsNullOrWhiteSpace(email)) query += "&email=" + Uri.EscapeDataString(email.Trim());
+        using var response = await SendAsync(HttpMethod.Get, UserRoutes.Base + query);
         return await response.Content.ReadFromJsonAsync<List<UserView>>(Json) ?? [];
     }
 
-    public async Task<UserView> CreateAsync(CreateUserRequest input)
-    {
-        using var response = await SendAsync(HttpMethod.Post, UserRoutes.Base, input);
-        return await response.Content.ReadFromJsonAsync<UserView>(Json)
-            ?? throw new InvalidOperationException("La respuesta está vacía.");
-    }
-
-    public async Task<UserView> UpdateAsync(Guid id, UpdateUserRequest input)
-    {
-        using var response = await SendAsync(HttpMethod.Put, UserRoutes.Base + "/" + id, input);
-        return await response.Content.ReadFromJsonAsync<UserView>(Json)
-            ?? throw new InvalidOperationException("La respuesta está vacía.");
-    }
-
-    public async Task ReactivateAsync(Guid id)
-    {
-        using var response = await SendAsync(HttpMethod.Post, UserRoutes.Base + "/" + id + "/reactivate");
-    }
-
-    public async Task DeactivateAsync(Guid id)
+    /// <summary>Elimina una cuenta que su titular marcó Inactiva.</summary>
+    public async Task DeleteAsync(Guid id)
     {
         using var response = await SendAsync(HttpMethod.Delete, UserRoutes.Base + "/" + id);
+    }
+
+    public async Task<IReadOnlyList<AuthorizedEmailView>> ListAuthorizedEmailsAsync(string? email = null)
+    {
+        var query = string.IsNullOrWhiteSpace(email) ? "" : "?email=" + Uri.EscapeDataString(email.Trim());
+        using var response = await SendAsync(HttpMethod.Get, AuthorizedEmailRoutes.Base + query);
+        return await response.Content.ReadFromJsonAsync<List<AuthorizedEmailView>>(Json) ?? [];
+    }
+
+    public async Task<AuthorizedEmailView> SaveAuthorizedEmailAsync(Guid? id, AuthorizedEmailInput input)
+    {
+        using var response = id is Guid existing
+            ? await SendAsync(HttpMethod.Put, AuthorizedEmailRoutes.Base + "/" + existing, input)
+            : await SendAsync(HttpMethod.Post, AuthorizedEmailRoutes.Base, input);
+        return await response.Content.ReadFromJsonAsync<AuthorizedEmailView>(Json)
+            ?? throw new InvalidOperationException("La respuesta está vacía.");
+    }
+
+    public async Task DeleteAuthorizedEmailAsync(Guid id)
+    {
+        using var response = await SendAsync(HttpMethod.Delete, AuthorizedEmailRoutes.Base + "/" + id);
+    }
+
+    /// <summary>RF03 V5: el titular marca su cuenta Activa o Inactiva; no bloquea el ingreso.</summary>
+    public async Task<SessionUser> UpdateMyStatusAsync(bool isActive)
+    {
+        using var response = await SendAsync(HttpMethod.Put, AuthRoutes.MyStatus, new UpdateMyStatusRequest(isActive));
+        var current = await response.Content.ReadFromJsonAsync<CurrentSessionResponse>(Json)
+            ?? throw new InvalidOperationException("La respuesta está vacía.");
+        return current.User;
     }
 
     private async Task<HttpResponseMessage> SendAsync(
@@ -60,7 +76,7 @@ public sealed class UserApiClient(
         {
             session.ClearLocal();
             response.Dispose();
-            throw new InvalidOperationException("La sesión venció o la cuenta fue desactivada.");
+            throw new InvalidOperationException("La sesión venció o la cuenta fue eliminada.");
         }
         var message = "No se pudo completar la operación.";
         try
