@@ -6,21 +6,34 @@ using Univalle.Emergencias.Contracts.Diana;
 
 namespace Univalle.Emergencias.Api.Diana;
 
-public sealed class BrigadeLeaderLookup(AppDbContext db, IServiceProvider services) : IBrigadeLeaderLookup
+public sealed class BrigadeLeaderLookup(AppDbContext db) : IBrigadeLeaderLookup
 {
     public async Task<ModuleLeader?> GetCurrentLeaderAsync(Guid moduleId, DateTimeOffset instantUtc, CancellationToken ct = default)
     {
-        if (!await db.Set<LocationModule>().AnyAsync(x => x.ModuleId == moduleId && x.IsActive, ct)) return null;
-        var instant = instantUtc.ToUniversalTime();
-        var assignment = await db.Set<BrigadeModuleAssignment>().AsNoTracking().SingleOrDefaultAsync(x =>
-            x.ModuleId == moduleId && x.StartedAtUtc <= instant && (x.EndedAtUtc == null || instant < x.EndedAtUtc), ct);
-        if (assignment is null) return null;
-        var directory = services.GetService<IBrigadeUserDirectory>()
-            ?? throw new InvalidOperationException("Falta integrar IBrigadeUserDirectory (SA-02).");
-        var users = await directory.GetAssignableUsersAsync(ct);
-        if (!users.Any(x => x.UserId == assignment.LeaderUserId && x.IsActive && x.Role == Contracts.Identity.UserRole.LiderBrigada)) return null;
-        var members = JsonSerializer.Deserialize<BrigadeMemberInput[]>(assignment.MembersJson) ?? [];
-        return new(assignment.LeaderUserId, assignment.BrigadeId, moduleId,
-            members.Where(m => users.Any(u => u.UserId == m.UserId && u.IsActive)).Select(x => new BrigadeMember(x.UserId, x.Specialty)).ToArray());
+        var closed = db.Set<BrigadeModuleAssignment>().AsNoTracking()
+            .Where(x => x.ModuleId == moduleId && x.EndedAtUtc != null);
+        // SQLite tests store datetimeoffset as text and cannot compare it on the server.
+        var past = db.Database.IsSqlServer()
+            ? await closed.SingleOrDefaultAsync(x => x.StartedAtUtc <= instantUtc && instantUtc < x.EndedAtUtc, ct)
+            : (await closed.ToListAsync(ct)).SingleOrDefault(x => x.StartedAtUtc <= instantUtc && instantUtc < x.EndedAtUtc);
+        if (past is not null)
+        {
+            var roster = JsonSerializer.Deserialize<BrigadeMemberInput[]>(past.MembersJson) ?? [];
+            return new(past.LeaderUserId, past.BrigadeId, moduleId,
+                roster.Select(x => new BrigadeMember(x.UserId, x.Specialty)).ToArray());
+        }
+        var leader = await (from brigade in db.Set<Brigade>()
+            join grant in db.Set<LeaderAuthorization>() on brigade.ModuleId equals grant.ModuleId
+            join user in db.Users on grant.NormalizedEmail equals user.NormalizedEmail
+            where brigade.ModuleId == moduleId && brigade.IsActive && user.IsActive &&
+                user.Role == Contracts.Identity.UserRole.LiderBrigada && user.ConfirmedNormalizedEmail == grant.NormalizedEmail
+            select new { brigade.BrigadeId, user.UserId }).SingleOrDefaultAsync(ct);
+        if (leader is null) return null;
+        var members = await (from member in db.Set<BrigadeMembership>()
+            join user in db.Users on member.UserId equals user.UserId
+            where member.BrigadeId == leader.BrigadeId && user.IsActive &&
+                (user.Role == Contracts.Identity.UserRole.LiderBrigada || user.Role == Contracts.Identity.UserRole.Brigadista)
+            select new BrigadeMember(member.UserId, member.Specialty)).ToArrayAsync(ct);
+        return new(leader.UserId, leader.BrigadeId, moduleId, members);
     }
 }

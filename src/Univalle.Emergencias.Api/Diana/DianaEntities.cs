@@ -24,8 +24,16 @@ public sealed class SupportContact
     public string Phone { get; set; } = "";
     public bool IsActive { get; set; } = true;
 }
+public sealed class LeaderAuthorization
+{
+    public Guid ModuleId { get; set; }
+    public string ModuleCode { get; set; } = "";
+    public string NormalizedEmail { get; set; } = "";
+}
+
 public sealed class Brigade
 {
+    public Guid ModuleId { get; set; }
     public Guid BrigadeId { get; set; }
     public string Name { get; set; } = "";
     public Guid LeaderUserId { get; set; }

@@ -10,6 +10,8 @@ public sealed class UserAccount
     public string Username { get; set; } = string.Empty;
     public string NormalizedUsername { get; set; } = string.Empty;
     public string Email { get; set; } = string.Empty;
+    // Written by the identity verification flow after proof of mailbox ownership.
+    public string? ConfirmedNormalizedEmail { get; set; }
     public string NormalizedEmail { get; set; } = string.Empty;
     public string FullName { get; set; } = string.Empty;
     public UserRole Role { get; set; }

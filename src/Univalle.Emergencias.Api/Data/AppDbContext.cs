@@ -71,6 +71,10 @@ public sealed class AppDbContext(
     protected override void OnModelCreating(
         ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<Coordination.Callout>().HasKey(x => new { x.IncidentId, x.ModuleId });
+        modelBuilder.Entity<Coordination.SpecialtyResult>().HasKey(x => new { x.IncidentId, x.ModuleId, x.Specialty });
+        modelBuilder.Entity<Coordination.SpecialtyResult>().HasOne<Coordination.Callout>().WithMany()
+            .HasForeignKey(x => new { x.IncidentId, x.ModuleId }).OnDelete(DeleteBehavior.Restrict);
         modelBuilder.Entity<Coordination.Handoff>().HasIndex(x => x.IncidentId)
             .IsUnique().HasFilter("[AcceptedAtUtc] IS NULL");
         modelBuilder.Entity<Incident>().HasIndex(x => x.AutoDueAtUtc)

@@ -1,5 +1,7 @@
 # Cierre de Diana hasta Sprint 2
 
+> Las secciones RF04 y RF05 describen la entrega anterior. Para altas, permisos y convocatorias vigentes consulta la [integración V5](Implementacion_Jorge_V5.md).
+
 ## Qué está preparado sin implementar tareas de otros integrantes
 
 | RF | Implementación de Diana | Evidencia disponible | Dependencia restante |

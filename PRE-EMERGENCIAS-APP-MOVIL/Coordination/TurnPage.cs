@@ -19,6 +19,8 @@ public sealed class TurnPage : ContentPage
     private readonly Label calendar = new();
     private ScheduleExceptionDto? datedException;
     private readonly Label exceptionLabel = new();
+    private readonly Switch autoSwitch = new();
+    private bool loadingPreference;
     private readonly Label auto = new();
     private readonly VerticalStackLayout history = new();
     private Guid? loadedUser;
@@ -32,7 +34,6 @@ public sealed class TurnPage : ContentPage
         Title = "Turnos";
         Content = new ScrollView { Content = form };
         form.Add(status);
-        ActionButton("Actualizar", Refresh);
         form.Add(new Label { Text = "Calendario compartido · hora de Bolivia" });
         form.Add(day);
         form.Add(calendar);
@@ -43,16 +44,16 @@ public sealed class TurnPage : ContentPage
         form.Add(end);
         ActionButton("Crear turno semanal para este día", () => Change(HttpMethod.Post, "turns", Schedule()));
         ActionButton("Actualizar horario seleccionado", () => Change(HttpMethod.Put, OwnSchedule(), Schedule()));
-        ActionButton("Desactivar horario seleccionado", () => Change(HttpMethod.Delete, OwnSchedule()));
         form.Add(exceptionLabel);
         ActionButton("Guardar ausencia en esta fecha", () => SaveException(false));
         ActionButton("Guardar horario especial en esta fecha", () => SaveException(true));
         ActionButton("Quitar excepción de esta fecha", () => Change(HttpMethod.Delete, ExceptionPath()));
         form.Add(auto);
-        ActionButton("Activar AUTO para mis nuevos incidentes", () => Change(HttpMethod.Put, "coordination/auto", new AutoSetting(true)));
-        ActionButton("Apagar AUTO y cancelar mis plazos pendientes", () => Change(HttpMethod.Put, "coordination/auto", new AutoSetting(false)));
+        form.Add(autoSwitch);
+        autoSwitch.Toggled += async (_, e) => {
+            if (!loadingPreference) await Run(() => Change(HttpMethod.Put, "coordination/auto", new AutoSetting(e.Value)));
+        };
         form.Add(cases);
-        ActionButton("Registrar convocatoria ya realizada al líder", () => Change(HttpMethod.Post, CasePath() + "/manual"));
         form.Add(recipients);
         ActionButton("Proponer relevo", () => Change(HttpMethod.Post, CasePath() + "/handoffs",
             new CoordinationRecipient(Selected<CoordinatorOption>(recipients).UserId)));
@@ -135,6 +136,9 @@ public sealed class TurnPage : ContentPage
         var offset = TimeSpan.FromHours(-4);
         calendar.Text = string.Join("\n", intervals.Select(x =>
             $"{x.StartsAtUtc.ToOffset(offset):HH:mm} – {x.EndsAtUtc.ToOffset(offset):HH:mm}  {Name(x.CoordinatorUserId)}"));
+        loadingPreference = true;
+        autoSwitch.IsToggled = setting.Enabled;
+        loadingPreference = false;
         auto.Text = setting.Enabled ? "AUTO activado" : "AUTO apagado";
         schedules.ItemDisplayBinding = new Binding(".", stringFormat: "{0}", converter: new ScheduleLabel());
         schedules.ItemsSource = own;

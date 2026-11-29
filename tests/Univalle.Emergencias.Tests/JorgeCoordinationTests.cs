@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Univalle.Emergencias.Api.Coordination;
 using Univalle.Emergencias.Api.Data;
+using Univalle.Emergencias.Api.Diana;
 using Univalle.Emergencias.Api.Identity;
 using Univalle.Emergencias.Api.Incidents;
 using Univalle.Emergencias.Api.Incidents.Development;
@@ -79,6 +80,7 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
             Assert.Equal(covered, initial is not null);
             if (initial is not null)
             {
+                Assert.Equal(enabled, initial.ReadAtUtc.HasValue);
                 Assert.Equal("Pending", initial.DeliveryStatus);
                 var inbox = new NotificationsController(db, new Identity(coordinator), clock);
                 await inbox.MarkAsRead(initial.EventId, default);
@@ -160,7 +162,7 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task TurningAutoOffCancelsPendingDeadlineEvenAfterEnablingAgain()
+    public async Task TurningAutoOffPreservesDeadlineCapturedAtReport()
     {
         await using var database = await SqliteIncidentDatabase.CreateAsync();
         await using var db = database.NewContext();
@@ -172,8 +174,8 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
         await api.Configure(new(false), default);
         await api.Configure(new(true), default);
         clock.Now += TimeSpan.FromMinutes(5);
-        Assert.False(await Calls(db).RegisterAsync(incident.IncidentId, null, default));
-        Assert.Empty(await db.Callouts.ToListAsync());
+        Assert.True(await Calls(db).RegisterAsync(incident.IncidentId, null, default));
+        Assert.Single(await db.Callouts.ToListAsync());
     }
 
     [Fact]
@@ -201,6 +203,74 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
         Assert.Equal(coordinator, (await manager.CalendarAsync(monday, default))[1].CoordinatorUserId);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CalloutsUseOfficialRostersAcrossThreeModules(bool automatic)
+    {
+        await using var database = await SqliteIncidentDatabase.CreateAsync();
+        await using var db = database.NewContext();
+        var modules = new List<LocationModule>();
+        var brigades = new List<Brigade>();
+        var officers = new List<Guid>();
+        var responders = new List<Guid>();
+        foreach (var code in new[] { "A", "B", "C" })
+        {
+            UserAccount Account(string name, UserRole role) => new() {
+                UserId = Guid.NewGuid(), Role = role, Username = name, NormalizedUsername = name,
+                NormalizedEmail = name + "@CAMPUS.TEST", ConfirmedNormalizedEmail = name + "@CAMPUS.TEST" };
+            var officer = Account("Leader" + code, UserRole.LiderBrigada);
+            var responder = Account("Member" + code, UserRole.Brigadista);
+            var module = new LocationModule { ModuleId = Guid.NewGuid(), Code = code, Name = code };
+            var brigade = new Brigade { BrigadeId = Guid.NewGuid(), ModuleId = module.ModuleId,
+                Name = "Brigada " + code, LeaderUserId = officer.UserId };
+            db.AddRange(module, brigade, officer, responder, new LeaderAuthorization {
+                ModuleId = module.ModuleId, ModuleCode = code, NormalizedEmail = officer.NormalizedEmail },
+                new BrigadeMembership { BrigadeId = brigade.BrigadeId, UserId = responder.UserId, Specialty = "Evacuación" });
+            modules.Add(module); brigades.Add(brigade); officers.Add(officer.UserId); responders.Add(responder.UserId);
+        }
+        var id = Guid.NewGuid();
+        db.Add(new Incident { IncidentId = id, ModuleId = modules[0].ModuleId, InitialAlertRecipientUserId = coordinator,
+            CurrentCoordinatorUserId = coordinator, AutoDueAtUtc = automatic ? clock.Now.UtcDateTime : null });
+        await db.SaveChangesAsync();
+        var lookup = new BrigadeLeaderLookup(db);
+        var sender = new PersistentNotificationSender(db, clock);
+        var service = new CalloutService(db, lookup, sender, clock);
+        Assert.False(await service.RegisterAsync(id, coordinator, default, modules[1].ModuleId));
+        Assert.True(await service.RegisterAsync(id, automatic ? null : coordinator, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.RegisterAsync(id, leader, default, modules[1].ModuleId));
+        for (var i = 1; i < modules.Count; i++)
+        {
+            Assert.True(await service.RegisterAsync(id, coordinator, default, modules[i].ModuleId));
+            Assert.False(await service.RegisterAsync(id, coordinator, default, modules[i].ModuleId));
+        }
+        var actions = new SpecialtiesController(db, lookup, sender, clock) {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
+        for (var i = 0; i < modules.Count; i++)
+        {
+            var moduleId = modules[i].ModuleId;
+            var call = await db.Callouts.AsNoTracking().SingleAsync(x => x.ModuleId == moduleId);
+            Assert.Equal(officers[i], call.RecipientUserId);
+            Assert.Equal(brigades[i].BrigadeId, call.BrigadeId);
+            Assert.Equal(coordinator, call.ResponsibleUserId);
+            void Actor(Guid user) => actions.HttpContext.Items[RequirePermissionAttribute.ActorKey] =
+                new AuthenticatedUser(user, true, UserRole.LiderBrigada, RolePermissions.For(UserRole.LiderBrigada));
+            Actor(officers[(i+1)%3]);
+            Assert.Equal(403, Assert.IsType<StatusCodeResult>(await actions.Notify(id, moduleId, "Evacuación", default)).StatusCode);
+            Actor(officers[i]);
+            Assert.IsType<NoContentResult>(await actions.Notify(id, moduleId, "Evacuación", default));
+            Assert.IsType<ConflictResult>(await actions.Notify(id, moduleId, "Evacuación", default));
+            var result = await db.Set<SpecialtyResult>().AsNoTracking().SingleAsync(x => x.ModuleId == moduleId);
+            Assert.Equal("Avisos registrados", result.Result);
+            Assert.Equal(clock.UtcNow, result.RecordedAtUtc);
+            Assert.Equal(officers[i], result.ActorId);
+        }
+        Assert.Equal(modules[0].ModuleId,(await db.Incidents.SingleAsync()).ModuleId);
+        Assert.Equal(responders.Order(), (await db.NotificationEntries.Where(x => x.Type == "incident.specialty")
+            .Select(x => x.RecipientUserId).ToListAsync()).Order());
+        Assert.Equal(6, await db.NotificationEntries.CountAsync());
+    }
+
     [SqlServerFact]
     public async Task ConcurrentManualAndAutoReserveOneCalloutOnSqlServer()
     {
@@ -226,7 +296,7 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
             gate.SetResult();
             Assert.Single(await Task.WhenAll(attempts), x => x);
             var call = await db.Callouts.SingleAsync();
-            Assert.Equal(call.Channel == "AUTO" ? 1 : 0, await db.NotificationEntries.CountAsync());
+            Assert.Equal(1, await db.NotificationEntries.CountAsync());
 
             var notice = new NotificationRequest(Guid.NewGuid(), incident.IncidentId, "incident.initial-alert", coordinator);
             async Task<NotificationResult> RetryNotice()

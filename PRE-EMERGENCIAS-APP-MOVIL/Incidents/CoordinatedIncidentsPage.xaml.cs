@@ -1,4 +1,7 @@
 using PRE_EMERGENCIAS_APP_MOVIL.Services;
+using PRE_EMERGENCIAS_APP_MOVIL.Coordination;
+using Univalle.Emergencias.Contracts.Turns;
+using Univalle.Emergencias.Contracts.Locations;
 using Univalle.Emergencias.Contracts.Incidents;
 
 namespace PRE_EMERGENCIAS_APP_MOVIL.Incidents;
@@ -12,19 +15,27 @@ public partial class CoordinatedIncidentsPage : ContentPage
     private readonly IncidentApiClient _api;
     private bool _loading;
 
-    public CoordinatedIncidentsPage(IncidentApiClient api)
+    private readonly CoordinationClient coordination;
+    private readonly IDispatcherTimer timer;
+
+    public CoordinatedIncidentsPage(IncidentApiClient api, CoordinationClient coordination)
     {
         InitializeComponent();
         _api = api;
+        this.coordination = coordination;
+        timer = Dispatcher.CreateTimer();
+        timer.Interval = TimeSpan.FromSeconds(5);
+        timer.Tick += async (_, _) => await LoadAsync();
     }
 
     protected override async void OnAppearing()
     {
         base.OnAppearing();
+        timer.Start();
         await LoadAsync();
     }
 
-    private async void OnRefreshClicked(object? sender, EventArgs e) => await LoadAsync();
+    protected override void OnDisappearing() { timer.Stop(); base.OnDisappearing(); }
 
     private async void OnRefreshing(object? sender, EventArgs e)
     {
@@ -40,7 +51,7 @@ public partial class CoordinatedIncidentsPage : ContentPage
         }
 
         _loading = true;
-        RefreshButton.IsEnabled = false;
+
         StatusLabel.Text = "Consultando...";
         try
         {
@@ -59,19 +70,22 @@ public partial class CoordinatedIncidentsPage : ContentPage
             StatusLabel.Text = incidents.Count == 0
                 ? "No tienes incidentes activos asignados."
                 : $"{incidents.Count} incidente(s) activo(s). Actualizado {DateTime.Now:HH:mm:ss}.";
+            var calls = await coordination.GetAsync<List<CalloutView>>("coordination/callouts?activeOnly=true", timeout.Token);
+            var modules = await coordination.GetAsync<List<ModuleLocation>>("locations/modules", timeout.Token);
             foreach (var incident in incidents)
             {
-                IncidentsLayout.Children.Add(BuildIncidentCard(incident));
+                IncidentsLayout.Children.Add(BuildIncidentCard(incident, calls, modules));
             }
         }
+        catch (Exception ex) { StatusLabel.Text = ex.Message; }
         finally
         {
-            RefreshButton.IsEnabled = true;
+
             _loading = false;
         }
     }
 
-    private static Border BuildIncidentCard(CoordinatedIncidentView incident)
+    private Border BuildIncidentCard(CoordinatedIncidentView incident, List<CalloutView> calls, List<ModuleLocation> modules)
     {
         var content = new VerticalStackLayout { Spacing = 6 };
         content.Children.Add(new Label
@@ -98,6 +112,24 @@ public partial class CoordinatedIncidentsPage : ContentPage
             content.Children.Add(new Label { Text = line, FontSize = 13, Margin = new Thickness(8, 0, 0, 0) });
         }
 
+        var targets = calls.Where(x => x.IncidentId == incident.IncidentId).ToDictionary(x => x.ModuleId);
+        void Action(string label, string route, bool enabled)
+        {
+            var button = new Button { Text = label, IsEnabled = enabled };
+            button.Clicked += async (_, _) => {
+                button.IsEnabled = false;
+                try { await coordination.ChangeAsync(HttpMethod.Post, route); await LoadAsync(); }
+                catch (Exception ex) { StatusLabel.Text = ex.Message; button.IsEnabled = true; }
+            };
+            content.Add(button);
+        }
+        var registered = targets.TryGetValue(incident.ModuleId, out var initial);
+        Action(registered ? $"Convocatoria {initial!.Channel} registrada" : "Convocar a la brigada",
+            $"coordination/{incident.IncidentId}/manual", !registered);
+        if (registered)
+            foreach (var module in modules.Where(x => x.ModuleId != incident.ModuleId))
+                Action((targets.ContainsKey(module.ModuleId) ? "Convocada · " : "Ampliar a ") + module.Name,
+                    $"coordination/{incident.IncidentId}/modules/{module.ModuleId}", !targets.ContainsKey(module.ModuleId));
         return new Border { Padding = 14, Content = content };
     }
 

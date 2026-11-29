@@ -11,7 +11,7 @@ public sealed class BrigadeUserDirectory(AppDbContext db) : IBrigadeUserDirector
         CancellationToken cancellationToken = default) =>
         await db.Users.AsNoTracking()
             .Where(x => x.IsActive && (x.Role == UserRole.LiderBrigada || x.Role == UserRole.Brigadista))
-            .OrderBy(x => x.FullName)
-            .Select(x => new BrigadeUser(x.UserId, x.FullName, x.Role, x.IsActive))
+            .OrderBy(x => x.Username)
+            .Select(x => new BrigadeUser(x.UserId, x.Username, x.Role, x.IsActive))
             .ToListAsync(cancellationToken);
 }

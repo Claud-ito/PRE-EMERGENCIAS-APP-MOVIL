@@ -142,7 +142,9 @@ public sealed class UsersController(
         user.Username = request.Username!.Trim();
         user.NormalizedUsername = Normalize(request.Username);
         user.Email = request.Email!.Trim();
-        user.NormalizedEmail = Normalize(request.Email);
+        var normalizedEmail = Normalize(request.Email);
+        if (normalizedEmail != user.NormalizedEmail) user.ConfirmedNormalizedEmail = null;
+        user.NormalizedEmail = normalizedEmail;
         user.FullName = request.FullName!.Trim();
         var roleChanged = user.Role != request.Role;
         user.Role = request.Role;

@@ -9,9 +9,9 @@ using Univalle.Emergencias.Contracts.Notifications;
 namespace Univalle.Emergencias.Api.Coordination;
 
 public sealed class CalloutService(AppDbContext db, IBrigadeLeaderLookup leaders,
-    INotificationSender notifications, IServerClock clock)
+    INotificationSender notifications, IServerClock clock, IConfiguration? configuration = null)
 {
-    public async Task<bool> RegisterAsync(Guid incidentId, Guid? manualActor, CancellationToken ct)
+    public async Task<bool> RegisterAsync(Guid incidentId, Guid? manualActor, CancellationToken ct, Guid? requestedModule = null)
     {
         var incident = await db.Incidents.SingleOrDefaultAsync(x => x.IncidentId == incidentId, ct);
         if (incident is null || incident.Status != IncidentStatuses.Active) return false;
@@ -20,14 +20,17 @@ public sealed class CalloutService(AppDbContext db, IBrigadeLeaderLookup leaders
         var now = clock.UtcNow.ToUniversalTime();
         if (manualActor is null && (incident.InitialAlertRecipientUserId is null ||
             incident.AutoDueAtUtc is null || incident.AutoDueAtUtc > now.UtcDateTime)) return false;
-        if (await db.Callouts.AnyAsync(x => x.IncidentId == incidentId, ct)) return false;
-        var leader = await leaders.GetCurrentLeaderAsync(incident.ModuleId, now, ct);
-        if (leader is null) return false;
+        var module = requestedModule ?? incident.ModuleId;
+        var expansion = module != incident.ModuleId;
+        var existing = db.Callouts.Where(x => x.IncidentId == incidentId);
+        if (await existing.AnyAsync(x => x.ModuleId == module, ct)) return false;
+        if (expansion && (manualActor is null || !await existing.AnyAsync(x => x.ModuleId == incident.ModuleId, ct)))
+            return false;
 
-        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(db.Database.IsSqlServer() ? System.Data.IsolationLevel.RepeatableRead : System.Data.IsolationLevel.Serializable, ct);
         // Reserve the incident before inserting the callout. A competing request uses the same stamp.
         incident.ConcurrencyStamp = Guid.NewGuid();
-        incident.AutoDueAtUtc = null;
+        if (!expansion) incident.AutoDueAtUtc = null;
         try
         {
             await db.SaveChangesAsync(ct);
@@ -37,13 +40,23 @@ public sealed class CalloutService(AppDbContext db, IBrigadeLeaderLookup leaders
             db.ChangeTracker.Clear();
             return false;
         }
+        var leader = await leaders.GetCurrentLeaderAsync(module, now, ct);
+        if (leader is null || leader.ModuleId != module)
+        {
+            await transaction.RollbackAsync(ct);
+            db.ChangeTracker.Clear();
+            return false;
+        }
         db.Callouts.Add(new Callout { IncidentId = incidentId, SenderUserId = manualActor,
+            ModuleId = module, BrigadeId = leader.BrigadeId, ResponsibleUserId = incident.CurrentCoordinatorUserId,
             RecipientUserId = leader.UserId, Channel = manualActor.HasValue ? "Manual" : "AUTO",
             OccurredAtUtc = now });
+        var specialties = configuration?.GetSection("Diana:BrigadeSpecialties").Get<string[]>() ?? [];
+        foreach (var specialty in specialties.Concat(leader.Members.Select(x => x.Specialty)).Distinct())
+            db.Add(new SpecialtyResult { IncidentId = incidentId, ModuleId = module, Specialty = specialty });
         await db.SaveChangesAsync(ct);
-        if (manualActor is null)
-            await notifications.RegisterAndSendAsync(new NotificationRequest(
-                Guid.NewGuid(), incidentId, "incident.auto", leader.UserId), ct);
+        await notifications.RegisterAndSendAsync(new NotificationRequest(
+                Guid.NewGuid(), incidentId, manualActor.HasValue ? "incident.manual" : "incident.auto", leader.UserId), ct);
         await transaction.CommitAsync(ct);
         return true;
     }

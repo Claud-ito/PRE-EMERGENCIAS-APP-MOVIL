@@ -1,4 +1,4 @@
-﻿
+
 using Microsoft.EntityFrameworkCore;
 using Univalle.Emergencias.Api.Data;
 using Univalle.Emergencias.Contracts.Common;
@@ -43,6 +43,11 @@ public sealed class PersistentNotificationSender(
             RegisteredAtUtc = clock.UtcNow.ToUniversalTime(),
             DeliveryStatus = "Pending"
         };
+
+        if (request.Type == Contracts.Incidents.IncidentNotificationTypes.InitialAlert)
+            entry.ReadAtUtc = await db.Incidents.Where(x => x.IncidentId == request.IncidentId &&
+                x.InitialAlertEventId == request.EventId && x.InitialAlertRecipientUserId == request.RecipientUserId &&
+                x.AutoEnabledAtReport).Select(x => (DateTimeOffset?)x.OpenedAtUtc).SingleOrDefaultAsync(cancellationToken);
 
         db.Set<NotificationEntry>().Add(entry);
 

@@ -14,10 +14,8 @@ public sealed record SupportContactInput(
 public sealed record SupportContactView(Guid ContactId, string Name, SupportContactKind Kind,
     string Phone, bool IsActive);
 public sealed record BrigadeMemberInput(Guid UserId, [param: Required] string Specialty);
-public sealed record BrigadeInput([param: Required, StringLength(150)] string Name,
-    Guid LeaderUserId, IReadOnlyList<BrigadeMemberInput> Members, IReadOnlyList<Guid> ModuleIds);
-public sealed record BrigadeView(Guid BrigadeId, string Name, Guid LeaderUserId, bool IsActive,
-    IReadOnlyList<BrigadeMemberInput> Members, IReadOnlyList<Guid> ModuleIds);
+public sealed record BrigadeView(Guid BrigadeId, string Name, Guid? LeaderUserId, bool IsActive,
+    IReadOnlyList<BrigadeMemberInput> Members, Guid ModuleId);
 public sealed record BrigadeUser(Guid UserId, string DisplayName, UserRole Role, bool IsActive);
 
 /// <summary>Adaptador de SA-02: consulta cuentas reales; no se mantienen cuentas paralelas.</summary>

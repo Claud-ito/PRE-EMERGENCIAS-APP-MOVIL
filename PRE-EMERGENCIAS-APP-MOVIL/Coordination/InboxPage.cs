@@ -70,7 +70,7 @@ public sealed class InboxPage : ContentPage
 
     private void AddItem(InboxItem item, CancellationToken ct)
     {
-        var kind = item.Type == "incident.auto" ? "Convocatoria AUTO" : "Alerta inicial";
+        var kind = item.Type switch { "incident.auto" => "Convocatoria AUTO", "incident.manual" => "Convocatoria manual", "incident.specialty" => "Aviso a la especialidad", _ => "Alerta inicial" };
         rows.Add(new Label { Text = $"{kind} · {item.RegisteredAtUtc.ToOffset(TimeSpan.FromHours(-4)):dd/MM HH:mm:ss}\nIncidente {item.IncidentId}" });
         if (item.ReadAtUtc.HasValue) { rows.Add(new Label { Text = "Leído" }); return; }
         var read = new Button { Text = "Marcar como leído" };

@@ -102,3 +102,9 @@ Las pruebas verifican el reloj sustituible sin esperar seis horas y la persisten
 Las consultas `/api/v1/system/time` y `/api/v1/system/health` son públicas para diagnóstico. Los módulos operativos usan la sesión y los permisos de la API; consulta la guía de integración para preparar la primera cuenta y los seis roles de ensayo.
 
 Fuentes de las excepciones de red de desarrollo: [Android Network Security Configuration](https://developer.android.com/privacy-and-security/security-config) y [Apple NSAllowsLocalNetworking](https://developer.apple.com/documentation/bundleresources/information-property-list/nsapptransportsecurity/nsallowslocalnetworking).
+
+## Implementación de Jorge en Sprint 0 V5
+
+El primer líder con correo confirmado crea el módulo, sus pisos y su brigada en una operación. SySO y Mantenimiento mantienen los vínculos oficiales. Cada convocatoria registra el módulo convocado y su brigada. AUTO fija el vencimiento al recibir el primer reporte y el servidor lo recupera tras un reinicio.
+
+[Contratos de integración, migración, pruebas y resultados](docs/Implementacion_Jorge_V5.md) · [Solicitudes HTTP de V5](docs/Jorge_V5.http)

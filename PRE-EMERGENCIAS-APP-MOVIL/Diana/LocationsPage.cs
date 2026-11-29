@@ -18,14 +18,10 @@ public sealed class LocationsPage : DianaPage
     public LocationsPage(DianaApiClient api, IDianaMobileSession session) : base(api, session, "Módulos y pisos", PermissionCodes.ManageLocations) {
         Form.Add(Action("Actualizar", LoadAsync)); Form.Add(Heading("Módulos")); Form.Add(modules);
         Form.Add(code); Form.Add(name);
-        Form.Add(Action("Nuevo módulo", () => { selectedModule = null; selectedFloor = null; code.Text = name.Text = floorName.Text = ""; selection.Text = "Nuevo módulo"; floors.Clear(); brigadeInfo.Text = ""; return Task.CompletedTask; }));
         Form.Add(Action("Guardar módulo", SaveModule));
-        Form.Add(Action("Desactivar módulo seleccionado", async () => { if (selectedModule is not { IsActive: true }) return; if (!await ConfirmDeactivate()) return; await Api.SendAsync(HttpMethod.Delete, $"locations/modules/{selectedModule.ModuleId}"); selectedModule = null; code.Text = name.Text = ""; await LoadAsync(); }));
         Form.Add(Heading("Brigada del módulo")); Form.Add(brigadeInfo);
         Form.Add(Heading("Pisos")); Form.Add(selection); Form.Add(floors); Form.Add(floorName);
-        Form.Add(Action("Nuevo piso", () => { selectedFloor = null; floorName.Text = ""; return Task.CompletedTask; }));
         Form.Add(Action("Guardar piso", SaveFloor));
-        Form.Add(Action("Desactivar piso seleccionado", async () => { if (selectedFloor is not { IsActive: true }) return; if (!await ConfirmDeactivate()) return; await Api.SendAsync(HttpMethod.Delete, $"locations/floors/{selectedFloor.FloorId}"); selectedFloor = null; floorName.Text = ""; await LoadFloors(); }));
     }
     protected override async Task LoadAsync() {
         var rows = await Api.GetAsync<List<ModuleLocation>>("locations/modules?includeInactive=true"); modules.Clear();
@@ -55,17 +51,15 @@ public sealed class LocationsPage : DianaPage
     }
     private async Task SaveModule() {
         var input = new ModuleInput(Required(code, "el código", 30), Required(name, "el nombre", 150));
-        if (selectedModule is { IsActive: false }) throw new InvalidOperationException("El módulo está inactivo.");
-        await Api.SendAsync(selectedModule is null ? HttpMethod.Post : HttpMethod.Put,
-            selectedModule is null ? "locations/modules" : $"locations/modules/{selectedModule.ModuleId}", input);
+        if (selectedModule is not { IsActive: true }) throw new InvalidOperationException("Selecciona un módulo activo.");
+        await Api.SendAsync(HttpMethod.Put, $"locations/modules/{selectedModule.ModuleId}", input);
         selectedModule = null; code.Text = name.Text = ""; await LoadAsync(); Status.Text = "Módulo guardado. Selecciónalo para gestionar sus pisos.";
     }
     private async Task SaveFloor() {
         if (selectedModule is not { IsActive: true }) throw new InvalidOperationException("Selecciona un módulo activo.");
-        if (selectedFloor is { IsActive: false }) throw new InvalidOperationException("El piso está inactivo.");
+        if (selectedFloor is not { IsActive: true }) throw new InvalidOperationException("Selecciona un piso activo.");
         var input = new FloorInput(Required(floorName, "el piso", 100));
-        await Api.SendAsync(selectedFloor is null ? HttpMethod.Post : HttpMethod.Put,
-            selectedFloor is null ? $"locations/modules/{selectedModule.ModuleId}/floors" : $"locations/floors/{selectedFloor.FloorId}", input);
+        await Api.SendAsync(HttpMethod.Put, $"locations/floors/{selectedFloor.FloorId}", input);
         selectedFloor = null; floorName.Text = ""; await LoadFloors(); Status.Text = "Piso guardado.";
     }
 }

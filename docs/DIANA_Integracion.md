@@ -1,5 +1,7 @@
 # Diana — integración hasta Sprint 2 sobre main ecd0883
 
+> Las secciones RF04 y RF05 describen la entrega anterior. Para altas, permisos y convocatorias vigentes consulta la [integración V5](Implementacion_Jorge_V5.md).
+
 Base remota revisada el 20/11/2026: `ecd0883f6ed49cbf41aa3d9ba94eed1e9144f33e`.
 Incluye el [PR #1 de Alejandro](https://github.com/Claud-ito/PRE-EMERGENCIAS-APP-MOVIL/pull/1), integrado el 20/11/2026 a las 14:24 de Bolivia. Al revisar no había entregas nuevas de Said ni Jorge.
 Se conserva el alcance asignado a Diana en `V1_Reparto_Trabajo_UNIVALLE_Hasta_Sprint_2.md`. Las especialidades quedaron confirmadas al recibir el contenido tabular de RF05: Primeros auxilios, Evacuación y Extinción de fuegos.
