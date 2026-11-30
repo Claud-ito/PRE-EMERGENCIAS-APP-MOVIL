@@ -9,6 +9,7 @@ public sealed class AccountPage : ContentPage
     private readonly UserApiClient _api;
     private readonly Entry _username = new() { Placeholder = "Correo", Keyboard = Keyboard.Email };
     private readonly Entry _password = new() { Placeholder = "Contraseña", IsPassword = true };
+    private readonly Entry _registrationEmail = new() { Placeholder = "Correo electrónico", Keyboard = Keyboard.Email };
     private readonly Entry _newUsername = new() { Placeholder = "Nombre de usuario", MaxLength = 80 };
     private readonly Entry _newPassword = new() { Placeholder = "Contraseña", IsPassword = true };
     private readonly Picker _kind = new() { Title = "Tipo de cuenta" };
@@ -50,7 +51,7 @@ public sealed class AccountPage : ContentPage
                     new Label { Text = "Acceso", FontSize = 26, FontAttributes = FontAttributes.Bold },
                     _profile, _username, _password, _login,
                     new Label { Text = "Crear cuenta", FontSize = 20, FontAttributes = FontAttributes.Bold },
-                    _newUsername, _newPassword, _kind, _role, _register, _code, _verify, _resend,
+                    _registrationEmail, _newUsername, _newPassword, _kind, _role, _register, _code, _verify, _resend,
                     _logout, _restore, _changeStatus, _status
                 }
             }
@@ -63,7 +64,7 @@ public sealed class AccountPage : ContentPage
         var isAdmin = _kind.SelectedIndex == 1;
         if (isAdmin && _role.SelectedIndex < 0) { _status.Text = "Selecciona el rol administrativo autorizado."; return; }
         _register.IsEnabled = false;
-        try { var result = await _session.BeginRegistrationAsync(_username.Text, _newUsername.Text, _newPassword.Text,
+        try { var result = await _session.BeginRegistrationAsync(_registrationEmail.Text, _newUsername.Text, _newPassword.Text,
             isAdmin ? AccountKind.Administrativo : AccountKind.Comunidad,
             isAdmin ? AdministrativeRoles[_role.SelectedIndex] : null);
             _status.Text = result.Message;
@@ -72,14 +73,18 @@ public sealed class AccountPage : ContentPage
 
     private async void OnVerifyClicked(object? sender, EventArgs e)
     {
-        var result = await _session.VerifyRegistrationAsync(_username.Text, _code.Text);
+        var result = await _session.VerifyRegistrationAsync(_registrationEmail.Text, _code.Text);
         _status.Text = result.Message;
-        if (result.Succeeded) { _newPassword.Text = _password.Text = _code.Text = string.Empty; }
+        if (result.Succeeded)
+        {
+            _username.Text = _registrationEmail.Text?.Trim();
+            _registrationEmail.Text = _newUsername.Text = _newPassword.Text = _password.Text = _code.Text = string.Empty;
+        }
     }
 
     private async void OnResendClicked(object? sender, EventArgs e)
     {
-        var result = await _session.ResendRegistrationCodeAsync(_username.Text); _status.Text = result.Message;
+        var result = await _session.ResendRegistrationCodeAsync(_registrationEmail.Text); _status.Text = result.Message;
     }
 
     private async Task ChangeStatusAsync()
@@ -137,7 +142,7 @@ public sealed class AccountPage : ContentPage
         _username.IsVisible = !signedIn;
         _password.IsVisible = !signedIn;
         _login.IsVisible = !signedIn;
-        _newUsername.IsVisible = _newPassword.IsVisible = _kind.IsVisible = !signedIn;
+        _registrationEmail.IsVisible = _newUsername.IsVisible = _newPassword.IsVisible = _kind.IsVisible = !signedIn;
         _role.IsVisible = !signedIn && _kind.SelectedIndex == 1;
         _register.IsVisible = _code.IsVisible = _verify.IsVisible = _resend.IsVisible = !signedIn;
         _changeStatus.IsVisible = signedIn;
