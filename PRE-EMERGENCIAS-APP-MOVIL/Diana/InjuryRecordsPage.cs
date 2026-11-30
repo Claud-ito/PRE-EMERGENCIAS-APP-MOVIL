@@ -2,6 +2,7 @@ using Univalle.Emergencias.Contracts.Diana;
 using Univalle.Emergencias.Contracts.Identity;
 using Univalle.Emergencias.Contracts.Incidents;
 using Univalle.Emergencias.Contracts.Medical;
+using PRE_EMERGENCIAS_APP_MOVIL.Services;
 
 namespace PRE_EMERGENCIAS_APP_MOVIL.Diana;
 
@@ -104,7 +105,21 @@ public sealed class InjuryRecordsPage : DianaPage
                 $"Carrera: {item.Career}\nLesión: {item.Injury} · Atención {item.CareType}\n" +
                 $"Registro (Bolivia): {item.CreatedAtUtc.ToOffset(TimeSpan.FromHours(-4)):dd/MM/yyyy HH:mm} · {item.PhysicianUsername}" });
             rows.Add(Action("Editar ficha", () => { Edit(item); return Task.CompletedTask; }));
+            rows.Add(Action("Descargar ficha PDF", () => DownloadAsync(item)));
         }
+    }
+
+    private async Task DownloadAsync(InjuryRecordView item)
+    {
+        var doc = await Api.GetAsync<InjuryRecordDocument>(InjuryRecordRoutes.Document(item.IncidentId, item.InjuryRecordId).Replace("/api/v1/", ""));
+        await PrintablePdf.ShareAsync("Ficha_medica", [
+            "FICHA DE ATENCION — UNIVALLE, Santa Cruz", $"Incidente: {doc.IncidentType} · {doc.ModuleName} · {doc.FloorName}",
+            $"Fecha: {doc.IncidentOpenedAtUtc.ToOffset(TimeSpan.FromHours(-4)):dd/MM/yyyy HH:mm}", $"Nombre: {doc.PatientName}",
+            $"Carrera: {doc.Career ?? "No disponible"}", $"Edad: {doc.Age}", $"Nivel de daño: {doc.DamageLevel}",
+            $"Lesión: {doc.Injury}", $"Descripción de lesión: {doc.InjuryDescription ?? "No disponible"}",
+            $"Tipo de atención: {doc.CareType}", $"Médico: {doc.PhysicianUsername ?? "No disponible"}",
+            $"Generada: {doc.GeneratedAtUtc.ToOffset(TimeSpan.FromHours(-4)):dd/MM/yyyy HH:mm}"
+        ]);
     }
 
     private void Edit(InjuryRecordView item)

@@ -62,7 +62,9 @@ public sealed class BrigadesPage : DianaPage
         if (leader.SelectedItem is not BrigadeUser chosen) throw new InvalidOperationException("Selecciona un líder activo.");
         var selectedMembers = members.Where(x => x.Value.Check.IsChecked).Select(x => new BrigadeMemberInput(x.Key, x.Value.Specialty.SelectedItem as string ?? "")).ToArray();
         if (!selectedMembers.Any(x => x.UserId == chosen.UserId) || selectedMembers.Any(x => string.IsNullOrWhiteSpace(x.Specialty))) throw new InvalidOperationException("Incluye al líder y selecciona la especialidad de cada integrante.");
-        var input = new BrigadeInput(Required(name, "el nombre", 150), chosen.UserId, selectedMembers, modules.Where(x => x.Value.IsChecked).Select(x => x.Key).ToArray());
+        var moduleIds = modules.Where(x => x.Value.IsChecked).Select(x => x.Key).ToArray();
+        if (moduleIds.Length != 1) throw new InvalidOperationException("Cada brigada pertenece a un solo módulo. Selecciona exactamente un módulo.");
+        var input = new BrigadeInput(Required(name, "el nombre", 150), chosen.UserId, selectedMembers, moduleIds);
         await Api.SendAsync(selected is null ? HttpMethod.Post : HttpMethod.Put, selected is null ? "brigades" : $"brigades/{selected.BrigadeId}", input);
         selected = null; await LoadAsync(); Status.Text = "Brigada guardada.";
     }

@@ -1,25 +1,43 @@
 using Microsoft.Maui.ApplicationModel;
+using Univalle.Emergencias.Contracts.Identity;
 
 namespace PRE_EMERGENCIAS_APP_MOVIL.Identity;
 
 public sealed class AccountPage : ContentPage
 {
     private readonly MobileSession _session;
+    private readonly UserApiClient _api;
     private readonly Entry _username = new() { Placeholder = "Correo", Keyboard = Keyboard.Email };
     private readonly Entry _password = new() { Placeholder = "Contraseña", IsPassword = true };
+    private readonly Entry _newUsername = new() { Placeholder = "Nombre de usuario", MaxLength = 80 };
+    private readonly Entry _newPassword = new() { Placeholder = "Contraseña", IsPassword = true };
+    private readonly Picker _kind = new() { Title = "Tipo de cuenta" };
+    private readonly Picker _role = new() { Title = "Rol autorizado" };
+    private readonly Entry _code = new() { Placeholder = "Código de verificación", Keyboard = Keyboard.Numeric, MaxLength = 6 };
     private readonly Label _profile = new() { FontSize = 18 };
     private readonly Label _status = new() { HorizontalTextAlignment = TextAlignment.Center };
     private readonly Button _login = new() { Text = "Ingresar" };
+    private readonly Button _register = new() { Text = "Enviar código de registro" };
+    private readonly Button _verify = new() { Text = "Confirmar código" };
+    private readonly Button _resend = new() { Text = "Reenviar código" };
+    private readonly Button _changeStatus = new();
     private readonly Button _logout = new() { Text = "Cerrar sesión" };
     private readonly Button _restore = new() { Text = "Comprobar sesión guardada" };
 
-    public AccountPage(MobileSession session)
+    private static readonly UserRole[] AdministrativeRoles = [UserRole.SySO, UserRole.Mantenimiento, UserRole.LiderBrigada, UserRole.Brigadista, UserRole.Medico];
+    public AccountPage(MobileSession session, UserApiClient api)
     {
         _session = session;
+        _api = api;
         Title = "Cuenta";
         _login.Clicked += OnLoginClicked;
         _logout.Clicked += OnLogoutClicked;
         _restore.Clicked += OnRestoreClicked;
+        _kind.Items.Add("Comunidad"); _kind.Items.Add("Administrativo"); _kind.SelectedIndex = 0;
+        foreach (var role in AdministrativeRoles) _role.Items.Add(role.ToString());
+        _kind.SelectedIndexChanged += (_, _) => { _role.IsVisible = _kind.SelectedIndex == 1; };
+        _register.Clicked += OnRegisterClicked; _verify.Clicked += OnVerifyClicked; _resend.Clicked += OnResendClicked;
+        _changeStatus.Clicked += async (_, _) => await ChangeStatusAsync();
         _session.Changed += () => MainThread.BeginInvokeOnMainThread(Update);
         Content = new ScrollView
         {
@@ -30,11 +48,51 @@ public sealed class AccountPage : ContentPage
                 Children =
                 {
                     new Label { Text = "Acceso", FontSize = 26, FontAttributes = FontAttributes.Bold },
-                    _profile, _username, _password, _login, _logout, _restore, _status
+                    _profile, _username, _password, _login,
+                    new Label { Text = "Crear cuenta", FontSize = 20, FontAttributes = FontAttributes.Bold },
+                    _newUsername, _newPassword, _kind, _role, _register, _code, _verify, _resend,
+                    _logout, _restore, _changeStatus, _status
                 }
             }
         };
         Update();
+    }
+
+    private async void OnRegisterClicked(object? sender, EventArgs e)
+    {
+        var isAdmin = _kind.SelectedIndex == 1;
+        if (isAdmin && _role.SelectedIndex < 0) { _status.Text = "Selecciona el rol administrativo autorizado."; return; }
+        _register.IsEnabled = false;
+        try { var result = await _session.BeginRegistrationAsync(_username.Text, _newUsername.Text, _newPassword.Text,
+            isAdmin ? AccountKind.Administrativo : AccountKind.Comunidad,
+            isAdmin ? AdministrativeRoles[_role.SelectedIndex] : null);
+            _status.Text = result.Message;
+        } finally { _register.IsEnabled = true; }
+    }
+
+    private async void OnVerifyClicked(object? sender, EventArgs e)
+    {
+        var result = await _session.VerifyRegistrationAsync(_username.Text, _code.Text);
+        _status.Text = result.Message;
+        if (result.Succeeded) { _newPassword.Text = _password.Text = _code.Text = string.Empty; }
+    }
+
+    private async void OnResendClicked(object? sender, EventArgs e)
+    {
+        var result = await _session.ResendRegistrationCodeAsync(_username.Text); _status.Text = result.Message;
+    }
+
+    private async Task ChangeStatusAsync()
+    {
+        if (_session.CurrentUser is null) return;
+        try
+        {
+            var active = !_session.CurrentUser.IsActive;
+            var user = await _api.UpdateMyStatusAsync(active);
+            _status.Text = $"Tu cuenta ahora está {(user.IsActive ? "Activa" : "Inactiva")}. La inactividad no bloquea el ingreso.";
+            await _session.RestoreAsync();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException) { _status.Text = ex.Message; }
     }
 
     private async void OnLoginClicked(object? sender, EventArgs e)
@@ -79,6 +137,11 @@ public sealed class AccountPage : ContentPage
         _username.IsVisible = !signedIn;
         _password.IsVisible = !signedIn;
         _login.IsVisible = !signedIn;
+        _newUsername.IsVisible = _newPassword.IsVisible = _kind.IsVisible = !signedIn;
+        _role.IsVisible = !signedIn && _kind.SelectedIndex == 1;
+        _register.IsVisible = _code.IsVisible = _verify.IsVisible = _resend.IsVisible = !signedIn;
+        _changeStatus.IsVisible = signedIn;
+        _changeStatus.Text = signedIn && user!.IsActive ? "Marcar mi cuenta Inactiva" : "Marcar mi cuenta Activa";
         _logout.IsVisible = signedIn;
         _restore.IsVisible = !signedIn;
     }

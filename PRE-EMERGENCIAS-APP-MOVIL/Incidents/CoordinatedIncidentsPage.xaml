@@ -18,6 +18,8 @@
                 <Label x:Name="MessageLabel" HorizontalTextAlignment="Center" FontAttributes="Bold" />
                 <VerticalStackLayout x:Name="HandoffsLayout" Spacing="10" />
                 <VerticalStackLayout x:Name="IncidentsLayout" Spacing="12" />
+                <Label Text="Informes de incidente" Style="{StaticResource Headline}" />
+                <VerticalStackLayout x:Name="FinalReportsLayout" Spacing="12" />
             </VerticalStackLayout>
         </ScrollView>
     </RefreshView>
