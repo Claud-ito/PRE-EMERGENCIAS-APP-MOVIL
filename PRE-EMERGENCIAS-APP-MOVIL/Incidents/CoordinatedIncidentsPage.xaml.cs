@@ -4,6 +4,7 @@ using PRE_EMERGENCIAS_APP_MOVIL.Services;
 using Univalle.Emergencias.Contracts.Incidents;
 using Univalle.Emergencias.Contracts.Notifications;
 using Univalle.Emergencias.Contracts.Turns;
+using Univalle.Emergencias.Contracts.Reports;
 
 namespace PRE_EMERGENCIAS_APP_MOVIL.Incidents;
 
@@ -28,6 +29,7 @@ public partial class CoordinatedIncidentsPage : ContentPage
     private List<InboxItem> _alerts = [];
     private List<HandoffView> _handoffs = [];
     private List<CoordinatorOption> _coordinators = [];
+    private List<IncidentFinalReportCard> _finalReports = [];
     private Guid? _coordinatorsFor;
     private string? _renderedSignature;
     private CancellationTokenSource? _polling;
@@ -47,9 +49,11 @@ public partial class CoordinatedIncidentsPage : ContentPage
             _incidents = [];
             _alerts = [];
             _handoffs = [];
+            _finalReports = [];
             _renderedSignature = null;
             HandoffsLayout.Children.Clear();
             IncidentsLayout.Children.Clear();
+            FinalReportsLayout.Children.Clear();
             StatusLabel.Text = MessageLabel.Text = string.Empty;
             Restart();
         });
@@ -131,6 +135,7 @@ public partial class CoordinatedIncidentsPage : ContentPage
 
             var alerts = await _coordination.GetAsync<List<InboxItem>>("notifications/mine", timeout.Token);
             var handoffs = await _coordination.GetAsync<List<HandoffView>>("coordination/handoffs", timeout.Token);
+            var finalReports = await _coordination.GetAsync<List<IncidentFinalReportCard>>("incident-reports", timeout.Token);
             if (_coordinatorsFor != user)
             {
                 _coordinators = await _coordination.GetAsync<List<CoordinatorOption>>("coordination/coordinators", timeout.Token);
@@ -141,6 +146,7 @@ public partial class CoordinatedIncidentsPage : ContentPage
             _incidents = result.Value!;
             _alerts = alerts.Where(x => x.Type == IncidentNotificationTypes.InitialAlert).ToList();
             _handoffs = handoffs;
+            _finalReports = finalReports;
 
             // La alerta inicial ya está a la vista en esta pestaña: se registra como entregada.
             foreach (var pending in _alerts.Where(x => x.DeliveryStatus == "Pending"))
@@ -164,7 +170,8 @@ public partial class CoordinatedIncidentsPage : ContentPage
     {
         var signature = string.Join("|", _incidents.Select(x =>
                 $"{x.IncidentId}:{x.ReportCount}:{x.CalloutAtUtc}:{x.AutoDueAtUtc}:{Unread(x) is not null}:{NewReports(x)}:{_expanded.Contains(x.IncidentId)}"))
-            + "#" + string.Join("|", _handoffs.Select(x => $"{x.Id}:{x.AcceptedAtUtc}"));
+            + "#" + string.Join("|", _handoffs.Select(x => $"{x.Id}:{x.AcceptedAtUtc}"))
+            + "#" + string.Join("|", _finalReports.Select(x => $"{x.ReportId}:{x.UpdatedAtUtc}:{x.HasManualContent}"));
         StatusLabel.Text = _incidents.Count == 0
             ? "No tienes incidentes activos asignados."
             : $"{_incidents.Count} incidente(s) activo(s). Actualizado {DateTime.Now:HH:mm:ss}.";
@@ -182,6 +189,77 @@ public partial class CoordinatedIncidentsPage : ContentPage
 
         IncidentsLayout.Children.Clear();
         foreach (var incident in _incidents) IncidentsLayout.Children.Add(BuildCard(incident));
+        FinalReportsLayout.Children.Clear();
+        if (_finalReports.Count == 0) FinalReportsLayout.Children.Add(new Label { Text = "Los informes aparecen cuando termina el buzón de sugerencias del incidente." });
+        foreach (var report in _finalReports) FinalReportsLayout.Children.Add(BuildFinalReportCard(report));
+    }
+
+    private Border BuildFinalReportCard(IncidentFinalReportCard card)
+    {
+        var body = new VerticalStackLayout { Spacing = 7 };
+        body.Add(new Label { Text = $"Informe · {card.IncidentOpenedAtUtc.ToOffset(Bolivia):dd/MM/yyyy HH:mm} · {card.ModuleName}, {card.FloorName}", FontAttributes = FontAttributes.Bold, FontSize = 16 });
+        body.Add(new Label { Text = card.HasManualContent ? "Borrador con contenido guardado" : "Borrador listo para completar" });
+        var edit = new Button { Text = "Modificar" };
+        edit.Clicked += async (_, _) => await EditFinalReportAsync(edit, card);
+        var download = new Button { Text = "Descargar PDF" };
+        download.Clicked += async (_, _) => await DownloadFinalReportAsync(download, card);
+        body.Add(edit); body.Add(download);
+        return new Border { Padding = 14, Content = body };
+    }
+
+    private async Task EditFinalReportAsync(Button button, IncidentFinalReportCard card)
+    {
+        button.IsEnabled = false;
+        try
+        {
+            var report = await _coordination.GetAsync<IncidentFinalReportView>($"incident-reports/{card.ReportId}");
+            var description = new Editor { Placeholder = "Descripción", Text = report.Description, AutoSize = EditorAutoSizeOption.TextChanges, HeightRequest = 80, MaxLength = IncidentFinalReportRules.ManualFieldMaxLength };
+            var consequences = new Editor { Placeholder = "Consecuencias", Text = report.Consequences, AutoSize = EditorAutoSizeOption.TextChanges, HeightRequest = 80, MaxLength = IncidentFinalReportRules.ManualFieldMaxLength };
+            var cause = new Editor { Placeholder = "Causa", Text = report.Cause, AutoSize = EditorAutoSizeOption.TextChanges, HeightRequest = 80, MaxLength = IncidentFinalReportRules.ManualFieldMaxLength };
+            var actions = new Editor { Placeholder = "Acciones tomadas", Text = report.ActionsTaken, AutoSize = EditorAutoSizeOption.TextChanges, HeightRequest = 80, MaxLength = IncidentFinalReportRules.ManualFieldMaxLength };
+            var fields = new VerticalStackLayout { Spacing = 7 };
+            fields.Add(new Label { Text = $"Datos vinculados: {report.InstitutionalContext} · {report.IncidentType} · {report.ModuleName} · {report.FloorName} · Informó: {report.ReportedByUsername ?? "Usuario histórico"} · {report.IncidentOpenedAtUtc.ToOffset(Bolivia):dd/MM/yyyy HH:mm}", FontSize = 13 });
+            foreach (var person in report.InvolvedPersons) fields.Add(new Label { Text = $"{person.PatientName} · {person.Age} años · {person.DamageLevel} · {person.Injury} · Atención {person.CareType}", FontSize = 13 });
+            fields.Add(description); fields.Add(consequences); fields.Add(cause); fields.Add(actions);
+            var save = new Button { Text = "Guardar campos manuales" };
+            var cancel = new Button { Text = "Cancelar" };
+            var modal = new ContentPage { Title = "Informe de incidente", Content = new ScrollView { Content = new VerticalStackLayout { Padding = 20, Spacing = 10, Children = { fields } } } };
+            fields.Add(save); fields.Add(cancel);
+            save.Clicked += async (_, _) =>
+            {
+                save.IsEnabled = false;
+                try
+                {
+                    await _coordination.ChangeAsync(HttpMethod.Put, $"incident-reports/{card.ReportId}",
+                        new UpdateIncidentFinalReportRequest(description.Text, consequences.Text, cause.Text, actions.Text));
+                    await Navigation.PopModalAsync();
+                    await LoadAsync(force: true);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException) { MessageLabel.Text = ex.Message; save.IsEnabled = true; }
+            };
+            cancel.Clicked += async (_, _) => await Navigation.PopModalAsync();
+            await Navigation.PushModalAsync(modal);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException) { MessageLabel.Text = ex.Message; }
+        finally { button.IsEnabled = true; }
+    }
+
+    private async Task DownloadFinalReportAsync(Button button, IncidentFinalReportCard card)
+    {
+        button.IsEnabled = false;
+        try
+        {
+            var report = await _coordination.GetAsync<IncidentFinalReportView>($"incident-reports/{card.ReportId}");
+            var lines = new List<string> { "INFORME DE INCIDENTE — UNIVALLE", report.InstitutionalContext,
+                $"Informe: {report.ReportId}", $"Incidente: {report.IncidentType} · {report.ModuleName} · {report.FloorName}",
+                $"Fecha del incidente: {report.IncidentOpenedAtUtc.ToOffset(Bolivia):dd/MM/yyyy HH:mm}",
+                $"Fecha del informe: {report.GeneratedAtUtc.ToOffset(Bolivia):dd/MM/yyyy HH:mm}", $"Reportado por: {report.ReportedByUsername ?? "Usuario histórico"}", "Personas involucradas:" };
+            lines.AddRange(report.InvolvedPersons.Select(x => $"{x.PatientName} · {x.Age} años · {x.DamageLevel} · {x.Injury} · Atención {x.CareType}"));
+            lines.AddRange(["Descripción:", report.Description ?? "", "Consecuencias:", report.Consequences ?? "", "Causa:", report.Cause ?? "", "Acciones tomadas:", report.ActionsTaken ?? ""]);
+            await PrintablePdf.ShareAsync("Informe_incidente", lines);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException) { MessageLabel.Text = ex.Message; }
+        finally { button.IsEnabled = true; }
     }
 
     private Border BuildIncomingHandoff(HandoffView handoff)
@@ -279,8 +357,7 @@ public partial class CoordinatedIncidentsPage : ContentPage
 
     private static View BuildReport(IncidentReportView report)
     {
-        var who = report.ReporterUsername ?? report.ReporterName
-            ?? $"informante {report.ReporterUserId.ToString()[..8]}";
+        var who = report.ReporterUsername ?? "Usuario histórico";
         var line = $"{report.ReportedAtUtc.ToOffset(Bolivia):HH:mm:ss} · {SeverityName(report.PreliminarySeverity)}"
             + (report.IsInitial ? " · reporte inicial" : string.Empty)
             + $"\n{who}";
