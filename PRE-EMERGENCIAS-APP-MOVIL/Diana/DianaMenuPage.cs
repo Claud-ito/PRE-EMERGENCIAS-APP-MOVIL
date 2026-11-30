@@ -17,6 +17,7 @@ public sealed class DianaMenuPage : ContentPage
             Add(user, PermissionCodes.ManageBrigades, "Brigadas y líderes", "diana-brigades");
             Add(user, PermissionCodes.ManageSupportContacts, "Contactos de apoyo", "diana-contacts");
         }
+        if (user.Role == UserRole.LiderBrigada) Add(user, PermissionCodes.ReceiveNotifications, "Mi brigada", "leader-structure");
         if (user.Role == UserRole.Medico) Add(user, PermissionCodes.RecordInjury, "Registro de accidentados", "diana-injuries");
         if (menu.Children.Count == 1) menu.Add(new Label { Text = "Tu cuenta no tiene operaciones disponibles en este módulo." });
     }

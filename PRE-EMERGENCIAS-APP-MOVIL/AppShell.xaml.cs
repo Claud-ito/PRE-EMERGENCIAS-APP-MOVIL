@@ -119,7 +119,7 @@ public partial class AppShell : Shell
                         if (pending is not null && CurrentPage is { } page
                             && page is not (Coordination.InboxPage or CoordinatedIncidentsPage))
                         {
-                            var title = pending.Type == "incident.auto" ? "Convocatoria AUTO" : "Alerta inicial";
+                            var title = pending.Type switch { "incident.auto" => "Convocatoria AUTO", "incident.manual" => "Convocatoria manual", "incident.specialty" => "Aviso a la especialidad", _ => "Alerta inicial" };
                             var open = await page.DisplayAlertAsync(title, "Hay un incidente nuevo que requiere tu atención.",
                                 incidents ? "Ver incidente" : "Ver avisos", "Cerrar");
                             ct.ThrowIfCancellationRequested();
@@ -152,7 +152,7 @@ public partial class AppShell : Shell
         _reportTab.IsVisible = user?.Permissions.Contains(PermissionCodes.ReportIncident) == true;
         _coordinatedTab.IsVisible =
             user?.Permissions.Contains(PermissionCodes.CoordinateAssignedIncident) == true;
-        _dianaTab.IsVisible = user?.Permissions.Any(permission =>
+        _dianaTab.IsVisible = user?.Role == UserRole.LiderBrigada || user?.Permissions.Any(permission =>
             permission is PermissionCodes.ManageLocations
                 or PermissionCodes.ManageBrigades
                 or PermissionCodes.ManageSupportContacts

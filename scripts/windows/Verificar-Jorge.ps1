@@ -10,6 +10,7 @@ $dbName = 'JorgeFlowTest_' + [guid]::NewGuid().ToString('N')
 $server = '(localdb)\MSSQLLocalDB'
 $baseUrl = "http://127.0.0.1:$Port"
 $env:ASPNETCORE_ENVIRONMENT = 'Development'
+$env:Registration__InstitutionalEmailDomains__0 = 'example.test'
 $env:ConnectionStrings__DefaultConnection = "Server=$server;Database=$dbName;Integrated Security=true;TrustServerCertificate=true"
 $env:ASPNETCORE_URLS = $baseUrl
 $env:Logging__LogLevel__Default = 'Warning'
@@ -46,7 +47,7 @@ function Expect-Denied($method, $route, $token, $status) {
     throw "La ruta $route debía responder con $status."
 }
 function Login($name) {
-    Request Post 'auth/login' $null @{username=$name; password=$env:DevelopmentAccounts__Password}
+    Request Post 'auth/login' $null @{email=($name.Replace('.prueba', '@example.test')); password=$env:DevelopmentAccounts__Password}
 }
 try {
     if ([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners().Port -contains $Port) {
@@ -67,10 +68,13 @@ try {
     $witness = Login 'testigo.prueba'
     Expect-Denied Get 'notifications/mine' $null 401
     Expect-Denied Get 'notifications/mine' $witness.accessToken 403
-    $module = Request Post 'locations/modules' $staffToken @{code='JO-TEST';name='Ensayo JO'}
-    $floor = Request Post "locations/modules/$($module.moduleId)/floors" $staffToken @{name='Planta de ensayo'}
-    $null = Request Post 'brigades' $staffToken @{name='Brigada de ensayo';leaderUserId=$lead.user.userId
-        members=@(@{userId=$lead.user.userId;specialty='Primeros auxilios'});moduleIds=@($module.moduleId)}
+    # La confirmación es una precondición de identidad simulada solo en esta BD desechable.
+    Expect-Denied Get 'structure/mine' $witness.accessToken 403
+    $null = Request Put 'structure/authorizations/JO-TEST' $staffToken @{email='lider@example.test'}
+    $null = Request Post 'structure/mine' $leadToken @{moduleName='Ensayo JO';brigadeName='Brigada de ensayo';floors=@('Planta de ensayo')}
+    $structure = Request Get 'structure/mine' $leadToken $null
+    $module = $structure.module
+    $floor = $structure.floors[0]
     $today = [DateTimeOffset]::UtcNow.ToOffset([TimeSpan]::FromHours(-4)).ToString('yyyy-MM-dd')
     $null = Request Post 'turns/exceptions' $staffToken @{date=$today; isAvailable=$true; startTime='00:00:00'; endTime='23:59:59.9999999'}
     $null = Request Put 'coordination/auto' $staffToken @{enabled=$true}
@@ -79,6 +83,7 @@ try {
         moduleId=$module.moduleId; floorId=$floor.floorId; preliminarySeverity='Leve'}
     $initial = @(Request Get 'notifications/mine' $staffToken $null)[0]
     if ($initial.incidentId -ne $incident.incidentId -or $initial.type -ne 'incident.initial-alert') { throw 'Falta la alerta inicial.' }
+    if (!$initial.readAtUtc) { throw 'AUTO debe marcar leído el aviso desde el reporte.' }
     Expect-Denied Patch "notifications/$($initial.eventId)/read" $leadToken 404
     Write-Output "Alerta inicial: sistema -> $($staff.user.userId) @ $($initial.registeredAtUtc)"
     if ($AndroidSerial) {
@@ -87,15 +92,7 @@ try {
         if (!$displayed.deliveredAtUtc) { throw 'El dispositivo no confirmó la recepción.' }
         $lag = [datetimeoffset]::Parse($displayed.deliveredAtUtc) - [datetimeoffset]::Parse($initial.registeredAtUtc)
         Write-Output "Android, registro a confirmación: $($lag.TotalSeconds) s"
-        Tap-Control (Find-Control 'Marcar como leído')
-        $limit = [datetime]::UtcNow.AddSeconds(12)
-        do {
-            $receipt = @(Request Get 'notifications/mine' $staffToken $null)[0]
-            if ($receipt.readAtUtc) { break }
-            Start-Sleep -Milliseconds 250
-        } while ([datetime]::UtcNow -lt $limit)
-        if (!$receipt.readAtUtc) { throw 'La acción de lectura no llegó al servidor.' }
-    } else { $null = Request Patch "notifications/$($initial.eventId)/read" $staffToken $null }
+    }
     $process.Kill(); $process.WaitForExit()
     $process = Start-TestApi
     $recovered = @(Request Get 'notifications/mine' $staffToken $null)[0]

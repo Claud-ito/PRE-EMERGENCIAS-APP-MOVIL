@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,71 +19,47 @@ public sealed class Sa04BrigadeAutoIntegrationTests
     [Fact]
     public async Task AutoUsesCurrentLeaderFromDianasBrigadeAndRealUserDirectory()
     {
-        await using var fixture = await BrigadeFixture.SqliteAsync();
-        var brigade = Assert.IsType<BrigadeView>(Assert.IsType<OkObjectResult>(
-            await fixture.Controller.Create(fixture.Input("Brigada integrada"), default)).Value);
-
-        for (var index = 0; index < fixture.Users.Accounts.Count; index++)
-        {
-            var account = fixture.Users.Accounts[index];
-            var user = new UserAccount
-            {
-                UserId = account.UserId,
-                Username = $"brigada.{index}",
-                NormalizedUsername = $"BRIGADA.{index}",
-                Email = $"brigada{index}@example.test",
-                NormalizedEmail = $"BRIGADA{index}@EXAMPLE.TEST",
-                FullName = account.DisplayName,
-                Role = account.Role,
-                CreatedAtUtc = fixture.Clock.UtcNow,
-                UpdatedAtUtc = fixture.Clock.UtcNow
-            };
-            PasswordCredentials.Set(user, "clave-únicamente-para-prueba");
-            fixture.Db.Users.Add(user);
-        }
-        await fixture.Db.SaveChangesAsync();
-
-        using var services = new ServiceCollection()
-            .AddSingleton<IBrigadeUserDirectory>(new BrigadeUserDirectory(fixture.Db))
-            .BuildServiceProvider();
-        var leaders = new BrigadeLeaderLookup(fixture.Db, services);
-        var audit = new EfAuditTrail(fixture.Db, fixture.Clock);
-        var callouts = new CalloutService(fixture.Db, leaders,
-            new PersistentNotificationSender(fixture.Db, fixture.Clock),
-            fixture.Clock, audit);
+        await using var host = await DianaIdentityHost.StartAsync();
+        var firstLeader = await host.AddUserAsync("lider.primero", Contracts.Identity.UserRole.LiderBrigada);
+        var nextLeader = await host.AddUserAsync("lider.relevo", Contracts.Identity.UserRole.LiderBrigada);
+        await host.SignInAsync(Contracts.Identity.UserRole.SySO);
+        var (module, _, _) = await host.StructureAsync("AUTO", "Auto", firstLeader.Email);
+        using var scope = host.App.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<Univalle.Emergencias.Api.Data.AppDbContext>();
+        var audit = new EfAuditTrail(db, host.Clock);
+        var callouts = new CalloutService(db, new BrigadeLeaderLookup(db), new PersistentNotificationSender(db, host.Clock), host.Clock, audit);
         var coordinator = Guid.NewGuid();
 
-        var first = DueIncident(fixture, coordinator);
-        fixture.Db.Incidents.Add(first);
-        await fixture.Db.SaveChangesAsync();
+        var first = DueIncident(host.Clock, module.ModuleId, coordinator);
+        db.Incidents.Add(first);
+        await db.SaveChangesAsync();
         Assert.True(await callouts.RegisterAsync(first.IncidentId, null, default));
-        Assert.Equal(fixture.Users.Accounts[0].UserId,
-            (await fixture.Db.NotificationEntries.SingleAsync(x => x.IncidentId == first.IncidentId)).RecipientUserId);
+        Assert.Equal(firstLeader.UserId,
+            (await db.NotificationEntries.SingleAsync(x => x.IncidentId == first.IncidentId)).RecipientUserId);
 
-        fixture.Clock.Now += TimeSpan.FromMinutes(1);
-        Assert.IsType<OkObjectResult>(await fixture.Controller.Update(brigade.BrigadeId,
-            fixture.Input("Brigada integrada") with { LeaderUserId = fixture.Users.Accounts[1].UserId }, default));
-        var second = DueIncident(fixture, coordinator);
-        fixture.Db.Incidents.Add(second);
-        await fixture.Db.SaveChangesAsync();
+        host.Clock.Now += TimeSpan.FromMinutes(1);
+        Assert.True((await host.Http.PutAsJsonAsync("api/v1/structure/authorizations/AUTO", new LeaderEmail(nextLeader.Email))).IsSuccessStatusCode);
+        var second = DueIncident(host.Clock, module.ModuleId, coordinator);
+        db.Incidents.Add(second);
+        await db.SaveChangesAsync();
         Assert.True(await callouts.RegisterAsync(second.IncidentId, null, default));
-        Assert.Equal(fixture.Users.Accounts[1].UserId,
-            (await fixture.Db.NotificationEntries.SingleAsync(x => x.IncidentId == second.IncidentId)).RecipientUserId);
-        Assert.Equal(2, await fixture.Db.AuditEntries.CountAsync(x => x.Action == "incident.callout.auto"));
+        Assert.Equal(nextLeader.UserId,
+            (await db.NotificationEntries.SingleAsync(x => x.IncidentId == second.IncidentId)).RecipientUserId);
+        Assert.Equal(2, await db.AuditEntries.CountAsync(x => x.Action == "incident.callout.auto"));
     }
 
-    private static Incident DueIncident(BrigadeFixture fixture, Guid coordinator) => new()
+    private static Incident DueIncident(BrigadeClock clock, Guid moduleId, Guid coordinator) => new()
     {
         IncidentId = Guid.NewGuid(),
-        ModuleId = fixture.ModuleIds[0],
+        ModuleId = moduleId,
         FloorId = Guid.NewGuid(),
         Type = IncidentType.PrimerosAuxilios,
         Status = IncidentStatuses.Active,
-        OpenedAtUtc = fixture.Clock.UtcNow.AddMinutes(-3),
+        OpenedAtUtc = clock.UtcNow.AddMinutes(-3),
         InitialAlertEventId = Guid.NewGuid(),
         InitialAlertRecipientUserId = coordinator,
         CurrentCoordinatorUserId = coordinator,
-        AutoDueAtUtc = fixture.Clock.UtcNow.UtcDateTime.AddSeconds(-1),
+        AutoDueAtUtc = clock.UtcNow.UtcDateTime.AddSeconds(-1),
         ConcurrencyStamp = Guid.NewGuid()
     };
 }

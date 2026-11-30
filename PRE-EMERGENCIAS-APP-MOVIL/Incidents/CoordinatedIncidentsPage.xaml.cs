@@ -29,6 +29,8 @@ public partial class CoordinatedIncidentsPage : ContentPage
     private List<InboxItem> _alerts = [];
     private List<HandoffView> _handoffs = [];
     private List<CoordinatorOption> _coordinators = [];
+    private List<Univalle.Emergencias.Contracts.Locations.ModuleLocation> _modules = [];
+    private List<CalloutView> _calls = [];
     private List<IncidentFinalReportCard> _finalReports = [];
     private Guid? _coordinatorsFor;
     private string? _renderedSignature;
@@ -133,6 +135,8 @@ public partial class CoordinatedIncidentsPage : ContentPage
                 return;
             }
 
+            var calls = await _coordination.GetAsync<List<CalloutView>>("coordination/callouts?activeOnly=true", timeout.Token);
+            var modules = await _coordination.GetAsync<List<Univalle.Emergencias.Contracts.Locations.ModuleLocation>>("locations/modules", timeout.Token);
             var alerts = await _coordination.GetAsync<List<InboxItem>>("notifications/mine", timeout.Token);
             var handoffs = await _coordination.GetAsync<List<HandoffView>>("coordination/handoffs", timeout.Token);
             var finalReports = await _coordination.GetAsync<List<IncidentFinalReportCard>>("incident-reports", timeout.Token);
@@ -143,6 +147,8 @@ public partial class CoordinatedIncidentsPage : ContentPage
             }
 
             if (user != _session.CurrentUser?.UserId) return;
+            _calls = calls;
+            _modules = modules;
             _incidents = result.Value!;
             _alerts = alerts.Where(x => x.Type == IncidentNotificationTypes.InitialAlert).ToList();
             _handoffs = handoffs;
@@ -170,6 +176,8 @@ public partial class CoordinatedIncidentsPage : ContentPage
     {
         var signature = string.Join("|", _incidents.Select(x =>
                 $"{x.IncidentId}:{x.ReportCount}:{x.CalloutAtUtc}:{x.AutoDueAtUtc}:{Unread(x) is not null}:{NewReports(x)}:{_expanded.Contains(x.IncidentId)}"))
+            + "#" + string.Join("|", _calls.Select(x => $"{x.IncidentId}:{x.ModuleId}"))
+            + "#" + string.Join("|", _modules.Select(x => $"{x.ModuleId}:{x.Name}"))
             + "#" + string.Join("|", _handoffs.Select(x => $"{x.Id}:{x.AcceptedAtUtc}"))
             + "#" + string.Join("|", _finalReports.Select(x => $"{x.ReportId}:{x.UpdatedAtUtc}:{x.HasManualContent}"));
         StatusLabel.Text = _incidents.Count == 0
@@ -335,7 +343,7 @@ public partial class CoordinatedIncidentsPage : ContentPage
         // RF09: convocatoria asociada a este caso; queda deshabilitada una vez registrada.
         var callout = new Button
         {
-            Text = incident.CalloutAtUtc is null ? "Registrar convocatoria ya realizada al líder" : "Convocatoria registrada ✓",
+            Text = incident.CalloutAtUtc is null ? "Convocar a la brigada" : "Convocatoria registrada ✓",
             IsEnabled = incident.CalloutAtUtc is null
         };
         callout.Clicked += async (_, _) => await ActAsync(callout,
@@ -343,6 +351,18 @@ public partial class CoordinatedIncidentsPage : ContentPage
             "Convocatoria registrada.",
             "No se pudo registrar: ya existe una convocatoria o el módulo no tiene un líder de brigada asignado.");
         content.Children.Add(callout);
+        if (expanded && incident.CalloutAtUtc.HasValue)
+        {
+            foreach (var module in _modules.Where(x => x.ModuleId != incident.ModuleId))
+            {
+                var sent = _calls.Any(x => x.IncidentId == incident.IncidentId && x.ModuleId == module.ModuleId);
+                var extend = new Button { Text = (sent ? "Convocada · " : "Ampliar a ") + module.Name, IsEnabled = !sent };
+                extend.Clicked += async (_, _) => await ActAsync(extend,
+                    () => _coordination.ChangeAsync(HttpMethod.Post, $"coordination/{incident.IncidentId}/modules/{module.ModuleId}"),
+                    "Ampliación registrada.", "No se pudo convocar al módulo.");
+                content.Add(extend);
+            }
+        }
 
         if (expanded)
         {

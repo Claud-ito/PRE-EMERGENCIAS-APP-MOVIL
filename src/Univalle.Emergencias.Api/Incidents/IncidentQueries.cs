@@ -107,7 +107,7 @@ public sealed class IncidentQueries(AppDbContext db, ILocationCatalog locations)
             .Select(user => new { user.UserId, user.Username })
             .ToDictionaryAsync(user => user.UserId, cancellationToken);
         var callout = await db.Callouts.AsNoTracking()
-            .Where(call => call.IncidentId == incident.IncidentId)
+            .Where(call => call.IncidentId == incident.IncidentId && call.ModuleId == incident.ModuleId)
             .Select(call => new { call.OccurredAtUtc, call.Channel })
             .SingleOrDefaultAsync(cancellationToken);
         var reports = incident.Reports

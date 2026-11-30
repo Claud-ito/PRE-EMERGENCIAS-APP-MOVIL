@@ -161,11 +161,14 @@ public sealed class UsersController(
             return AuthController.ProblemResult(409, AccountErrorCodes.AccountNotInactive,
                 "Solo se pueden eliminar cuentas que su titular marcó como Inactivas.");
 
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         var now = clock.UtcNow.ToUniversalTime();
         var authorization = await db.AuthorizedEmails.SingleOrDefaultAsync(
             x => x.NormalizedEmail == user.NormalizedEmail, cancellationToken);
         if (authorization is not null)
         {
+            if (authorization.ModuleId is { } module && authorization.GetRoles().Contains(UserRole.LiderBrigada))
+                await BrigadeAssignmentHistory.CloseAsync(db, module, now, cancellationToken);
             // El vínculo con módulo/brigada se conserva para asignar el correo del sustituto.
             if (authorization.ModuleId is null && authorization.BrigadeId is null)
                 db.AuthorizedEmails.Remove(authorization);
@@ -180,6 +183,7 @@ public sealed class UsersController(
         await audit.RecordAsync(new AuditWriteRequest(
             actor.UserId, AuditActorKind.User, "user.delete", "UserAccount", userId),
             cancellationToken);
+        await tx.CommitAsync(cancellationToken);
         return NoContent();
     }
 
@@ -250,6 +254,7 @@ public sealed class AuthorizedEmailsController(
     [HttpPost]
     public async Task<IActionResult> Create(AuthorizedEmailInput input, CancellationToken cancellationToken)
     {
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var error = await ValidateAsync(input, cancellationToken);
         if (error is not null) return error;
         var email = input.Email!.Trim();
@@ -272,6 +277,7 @@ public sealed class AuthorizedEmailsController(
             UpdatedByUserId = actor.UserId
         };
         row.SetRoles(input.Roles!);
+        await BindStructureAsync(row, cancellationToken);
         db.AuthorizedEmails.Add(row);
         try
         {
@@ -282,6 +288,7 @@ public sealed class AuthorizedEmailsController(
             db.ChangeTracker.Clear();
             return Conflict("Ese correo ya está autorizado. Edita su registro.");
         }
+        await tx.CommitAsync(cancellationToken);
         return CreatedAtAction(nameof(Get), new { authorizedEmailId = row.AuthorizedEmailId },
             (await ToViewsAsync([row], cancellationToken))[0]);
     }
@@ -294,6 +301,7 @@ public sealed class AuthorizedEmailsController(
     public async Task<IActionResult> Update(
         Guid authorizedEmailId, AuthorizedEmailInput input, CancellationToken cancellationToken)
     {
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var error = await ValidateAsync(input, cancellationToken);
         if (error is not null) return error;
         var row = await db.AuthorizedEmails.SingleOrDefaultAsync(
@@ -316,11 +324,15 @@ public sealed class AuthorizedEmailsController(
 
         var now = clock.UtcNow.ToUniversalTime();
         if (loses) RevokeAdministrativeRole(previous!, now);
+        if (row.ModuleId is { } oldModule && row.GetRoles().Contains(UserRole.LiderBrigada) &&
+            (row.NormalizedEmail != normalized || !roles.Contains(UserRole.LiderBrigada) || (input.ModuleId != null && input.ModuleId != oldModule)))
+            await BrigadeAssignmentHistory.CloseAsync(db, oldModule, now, cancellationToken);
         row.Email = email;
         row.NormalizedEmail = normalized;
         row.SetRoles(roles);
-        row.ModuleId = input.ModuleId;
+        row.ModuleId = input.ModuleId ?? (row.LeaderModuleCode != null && input.BrigadeId == null ? row.ModuleId : null);
         row.BrigadeId = input.BrigadeId;
+        await BindStructureAsync(row, cancellationToken);
         row.UpdatedAtUtc = now;
         row.UpdatedByUserId = actor.UserId;
         try
@@ -333,6 +345,7 @@ public sealed class AuthorizedEmailsController(
             db.ChangeTracker.Clear();
             return Conflict("Ese correo ya está autorizado en otro registro.");
         }
+        await tx.CommitAsync(cancellationToken);
         return Ok((await ToViewsAsync([row], cancellationToken))[0]);
     }
 
@@ -340,6 +353,7 @@ public sealed class AuthorizedEmailsController(
     [HttpDelete("{authorizedEmailId:guid}")]
     public async Task<IActionResult> Delete(Guid authorizedEmailId, CancellationToken cancellationToken)
     {
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         var row = await db.AuthorizedEmails.SingleOrDefaultAsync(
             x => x.AuthorizedEmailId == authorizedEmailId, cancellationToken);
         if (row is null) return NotFound();
@@ -351,19 +365,34 @@ public sealed class AuthorizedEmailsController(
         var now = clock.UtcNow.ToUniversalTime();
         var revoked = registered is not null && registered.Role != UserRole.ComunidadTestigo;
         if (revoked) RevokeAdministrativeRole(registered!, now);
+        if (row.ModuleId is { } module && row.GetRoles().Contains(UserRole.LiderBrigada))
+            await BrigadeAssignmentHistory.CloseAsync(db, module, now, cancellationToken);
         db.AuthorizedEmails.Remove(row);
         await RecordAsync("authorized-email.delete", row, cancellationToken, revoked ? registered!.UserId : null);
+        await tx.CommitAsync(cancellationToken);
         return NoContent();
     }
 
     private AuthenticatedUser Actor => (AuthenticatedUser)HttpContext.Items[RequirePermissionAttribute.ActorKey]!;
 
-    private static void RevokeAdministrativeRole(UserAccount user, DateTimeOffset now)
+    internal static void RevokeAdministrativeRole(UserAccount user, DateTimeOffset now)
     {
         user.Role = UserRole.ComunidadTestigo;
         user.UpdatedAtUtc = now;
         foreach (var session in user.Sessions.Where(x => x.RevokedAtUtc is null))
             session.RevokedAtUtc = now;
+    }
+
+    private async Task BindStructureAsync(AuthorizedEmail row, CancellationToken ct)
+    {
+        if (row.BrigadeId is { } brigadeId)
+            row.ModuleId = await db.Set<Brigade>().Where(x => x.BrigadeId == brigadeId).Select(x => x.ModuleId).SingleAsync(ct);
+        if (!row.GetRoles().Contains(UserRole.LiderBrigada)) { row.LeaderModuleCode = null; return; }
+        if (row.ModuleId is not { } moduleId) return;
+        var module = await db.Set<LocationModule>().FindAsync([moduleId], ct);
+        if (module is null) return;
+        row.LeaderModuleCode = module.Code;
+        row.BrigadeId = await db.Set<Brigade>().Where(x => x.ModuleId == moduleId).Select(x => (Guid?)x.BrigadeId).SingleOrDefaultAsync(ct);
     }
 
     private async Task<ObjectResult?> ValidateAsync(AuthorizedEmailInput input, CancellationToken cancellationToken)
@@ -380,7 +409,7 @@ public sealed class AuthorizedEmailsController(
             && !await db.Set<LocationModule>().AnyAsync(x => x.ModuleId == moduleId, cancellationToken))
             return Bad("El módulo indicado no existe.");
         if (input.BrigadeId is { } brigadeId
-            && !await db.Set<Brigade>().AnyAsync(x => x.BrigadeId == brigadeId, cancellationToken))
+            && !await db.Set<Brigade>().AnyAsync(x => x.BrigadeId == brigadeId && (input.ModuleId == null || x.ModuleId == input.ModuleId), cancellationToken))
             return Bad("La brigada indicada no existe.");
         return null;
     }
@@ -410,6 +439,12 @@ public sealed class AuthorizedEmailsController(
         await audit.RecordAsync(new AuditWriteRequest(
             Actor.UserId, AuditActorKind.User, action, "AuthorizedEmail", row.AuthorizedEmailId,
             MetadataJson: metadata), cancellationToken);
+        if (row.ModuleId.HasValue && row.GetRoles().Contains(UserRole.LiderBrigada) && action != "authorized-email.delete")
+        {
+            var verified = await db.Users.Where(x => x.NormalizedEmail == row.NormalizedEmail && x.EmailVerifiedAtUtc != null &&
+                x.Role == UserRole.LiderBrigada && x.DeletedAtUtc == null).Select(x => (Guid?)x.UserId).SingleOrDefaultAsync(cancellationToken);
+            if (verified.HasValue) await new ConfirmedBrigadeLeader(db, clock).RecordAsync(verified.Value, cancellationToken);
+        }
     }
 
     private static string Json(Guid? value) => value is null ? "null" : $"\"{value}\"";

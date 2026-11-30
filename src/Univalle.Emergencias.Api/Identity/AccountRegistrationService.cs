@@ -279,6 +279,7 @@ public sealed class AccountRegistrationService(
             CreatedAtUtc = now,
             UpdatedAtUtc = now
         };
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         db.Users.Add(user);
         db.PendingRegistrations.Remove(pending);
         try
@@ -292,6 +293,9 @@ public sealed class AccountRegistrationService(
             db.ChangeTracker.Clear();
             return Conflict("El correo o el nombre de usuario ya está registrado.");
         }
+        if (user.Role == UserRole.LiderBrigada)
+            await new ConfirmedBrigadeLeader(db, clock).RecordAsync(user.UserId, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return new RegistrationResult.Completed(
             await sessions.CreateSessionAsync(user, "auth.login", cancellationToken));
     }

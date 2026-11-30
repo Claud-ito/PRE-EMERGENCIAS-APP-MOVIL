@@ -28,16 +28,6 @@ public sealed class CoordinationController(AppDbContext db, CalloutService calls
         if (preference is null)
             db.AutoPreferences.Add(preference = new AutoPreference { CoordinatorUserId = Actor });
         preference.Enabled = setting.Enabled;
-        if (!setting.Enabled)
-        {
-            var pending = await db.Incidents.Where(x => x.InitialAlertRecipientUserId == Actor &&
-                x.AutoDueAtUtc != null).ToListAsync(ct);
-            foreach (var incident in pending)
-            {
-                incident.AutoDueAtUtc = null;
-                incident.ConcurrencyStamp = Guid.NewGuid();
-            }
-        }
         await audit.RecordAsync(new AuditWriteRequest(Actor, AuditActorKind.User,
             setting.Enabled ? "coordination.auto.enable" : "coordination.auto.disable",
             "AutoPreference", Actor), ct);
@@ -52,14 +42,25 @@ public sealed class CoordinationController(AppDbContext db, CalloutService calls
         catch (UnauthorizedAccessException) { return StatusCode(403); }
     }
 
+    [HttpPost("{id:guid}/modules/{moduleId:guid}")]
+    public async Task<IActionResult> Expand(Guid id, Guid moduleId, CancellationToken ct)
+    {
+        try { return await calls.RegisterAsync(id, Actor, ct, moduleId) ? NoContent() : Conflict(); }
+        catch (UnauthorizedAccessException) { return StatusCode(403); }
+    }
+
     [HttpGet("callouts")]
-    public Task<List<CalloutView>> Callouts(CancellationToken ct) =>
-        (from call in db.Callouts
+    public Task<List<CalloutView>> Callouts(CancellationToken ct, bool activeOnly = false)
+    {
+        var query = from call in db.Callouts
          join incident in db.Incidents on call.IncidentId equals incident.IncidentId
-         where incident.CurrentCoordinatorUserId == Actor || call.SenderUserId == Actor
+         where (incident.CurrentCoordinatorUserId == Actor || call.SenderUserId == Actor) &&
+             (!activeOnly || incident.Status == IncidentStatuses.Active)
          orderby call.OccurredAtUtc descending
          select new CalloutView(call.IncidentId, call.SenderUserId, call.RecipientUserId,
-             call.Channel, call.OccurredAtUtc)).Take(100).ToListAsync(ct);
+             call.Channel, call.OccurredAtUtc, call.ModuleId, call.BrigadeId, call.ResponsibleUserId);
+        return (activeOnly ? query : query.Take(100)).ToListAsync(ct);
+    }
 
     [HttpGet("coordinators")]
     public Task<List<CoordinatorOption>> Coordinators(CancellationToken ct) =>

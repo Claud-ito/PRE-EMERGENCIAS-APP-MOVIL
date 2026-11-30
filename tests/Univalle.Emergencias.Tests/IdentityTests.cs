@@ -213,6 +213,48 @@ public sealed class IdentityTests
     }
 
     [Fact]
+    public async Task VerifiedReplacementFromOfficialRegisterInheritsOriginalStructure()
+    {
+        await using var connection = await OpenAsync();
+        var clock = new BrigadeClock();
+        await using var db = NewDb(connection);
+        var manager = CreateUser(clock, "siso", UserRole.SySO);
+        db.Add(manager);
+        await db.SaveChangesAsync();
+        var admin = AuthorizedEmails(db, clock, manager);
+        var sender = new RecordingEmailSender();
+        var registration = Registration(db, clock, sender);
+        async Task<UserAccount> Verify(string username)
+        {
+            var email = username + "@univalle.edu";
+            var request = new RegisterAccountRequest(email, username, Password, AccountKind.Administrativo, UserRole.LiderBrigada);
+            Assert.IsType<RegistrationResult.Pending>(await registration.StartAsync(request));
+            Assert.IsType<RegistrationResult.Completed>(await registration.VerifyAsync(new(email, sender.Codes[^1])));
+            return await db.Users.SingleAsync(x => x.Email == email);
+        }
+        var input = new AuthorizedEmailInput("primero@univalle.edu", [UserRole.LiderBrigada]);
+        Assert.IsType<CreatedAtActionResult>(await admin.Create(input, default));
+        var first = await Verify("primero");
+        var structure = new ModuleStructureController(db, new EfAuditTrail(db, clock),
+            new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(), clock);
+        Attach(structure, first);
+        Assert.IsType<NoContentResult>(await structure.Initialize(new("Bloque A", "Brigada A", ["PB"], "A"), default));
+        var team = await db.Set<Brigade>().SingleAsync();
+        var row = await db.AuthorizedEmails.SingleAsync();
+        clock.Now += TimeSpan.FromMinutes(1);
+        Assert.IsType<OkObjectResult>(await admin.Update(row.AuthorizedEmailId,
+            input with { Email = "sustituto@univalle.edu", ModuleId = team.ModuleId, BrigadeId = team.BrigadeId }, default));
+        Assert.Equal(403, Assert.IsType<StatusCodeResult>(await structure.Mine(default)).StatusCode);
+        var successor = await Verify("sustituto");
+        Attach(structure, successor);
+        Assert.IsType<OkObjectResult>(await structure.Mine(default));
+        var actual = await new BrigadeLeaderLookup(db).GetCurrentLeaderAsync(team.ModuleId, clock.Now);
+        Assert.Equal(successor.UserId, actual!.UserId);
+        Assert.Equal(team.BrigadeId, actual.BrigadeId);
+        Assert.Equal(successor.UserId, (await db.Set<BrigadeModuleAssignment>().SingleAsync(x => x.EndedAtUtc == null)).LeaderUserId);
+    }
+
+    [Fact]
     public async Task OwnersMarkTheirStatusAndManagersDeleteOnlyInactiveAccounts()
     {
         await using var connection = await OpenAsync();
@@ -222,7 +264,9 @@ public sealed class IdentityTests
         var leader = CreateUser(clock, "lider", UserRole.LiderBrigada);
         var witness = CreateUser(clock, "testigo", UserRole.ComunidadTestigo);
         db.Users.AddRange(manager, leader, witness);
-        var brigade = new Brigade { BrigadeId = Guid.NewGuid(), Name = "Brigada de ensayo", LeaderUserId = leader.UserId };
+        var module = new LocationModule { ModuleId = Guid.NewGuid(), Code = "A", Name = "Módulo A" };
+        db.Add(module);
+        var brigade = new Brigade { BrigadeId = Guid.NewGuid(), ModuleId = module.ModuleId, Name = "Brigada de ensayo", LeaderUserId = leader.UserId };
         db.Add(brigade);
         var authorization = new AuthorizedEmail
         {

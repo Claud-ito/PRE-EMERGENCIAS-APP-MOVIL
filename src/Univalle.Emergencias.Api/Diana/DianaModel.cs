@@ -27,7 +27,17 @@ public static class DianaModel
             e.Property(x => x.Phone).HasMaxLength(40).IsRequired();
             e.Property(x => x.Kind).HasConversion<string>().HasMaxLength(30);
         });
+        model.Entity<LeaderAuthorization>(e => {
+            e.ToTable("ModuleLeaderAuthorizations");
+            e.HasKey(x => x.ModuleId);
+            e.Property(x => x.ModuleId).ValueGeneratedNever();
+            e.Property(x => x.ModuleCode).HasMaxLength(30);
+            e.Property(x => x.NormalizedEmail).HasMaxLength(254).IsConcurrencyToken();
+            e.HasIndex(x => x.ModuleCode).IsUnique();
+            e.HasIndex(x => x.NormalizedEmail).IsUnique();
+        });
         model.Entity<Brigade>(e => {
+            e.HasOne<LocationModule>().WithOne().HasForeignKey<Brigade>(x => x.ModuleId).OnDelete(DeleteBehavior.Restrict);
             e.ToTable("Brigades"); e.HasKey(x => x.BrigadeId);
             e.Property(x => x.BrigadeId).ValueGeneratedNever();
             e.Property(x => x.Name).HasMaxLength(150).IsRequired();
@@ -44,6 +54,7 @@ public static class DianaModel
             e.Property(x => x.MembersJson).IsRequired();
             e.HasOne<Brigade>().WithMany().HasForeignKey(x => x.BrigadeId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<LocationModule>().WithMany().HasForeignKey(x => x.ModuleId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => x.BrigadeId).IsUnique().HasFilter("[EndedAtUtc] IS NULL");
             e.HasIndex(x => x.ModuleId).IsUnique().HasFilter("[EndedAtUtc] IS NULL");
             e.HasIndex(x => new { x.ModuleId, x.StartedAtUtc });
         });

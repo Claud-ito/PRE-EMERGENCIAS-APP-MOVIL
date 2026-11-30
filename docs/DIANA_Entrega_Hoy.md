@@ -1,5 +1,7 @@
 # Entrega de Diana hasta Sprint 2
 
+> Las secciones RF04 y RF05 describen la entrega anterior. Para altas, permisos y convocatorias vigentes consulta la [integración V5](Implementacion_Jorge_V5.md).
+
 Fecha de verificación: 22/11/2026. Integración sobre `main` en `03d9000`, que incluye el PR #2 de Diana y la entrega de Said.
 
 ## Resultado

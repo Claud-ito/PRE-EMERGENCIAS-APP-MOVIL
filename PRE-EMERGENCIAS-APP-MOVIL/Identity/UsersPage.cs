@@ -31,6 +31,7 @@ public sealed class UsersPage : ContentPage
     private readonly VerticalStackLayout _authorizedList = new() { Spacing = 6 };
     private readonly DianaApiClient _diana;
     private readonly Dictionary<UserRole, CheckBox> _authorizedRoles = [];
+    private List<BrigadeView> _allBrigades = [];
     private readonly Picker _module = new() { Title = "Vínculo con módulo" };
     private readonly Picker _brigade = new() { Title = "Vínculo con brigada" };
     private IReadOnlyList<AuthorizedEmailView> _authorized = [];
@@ -51,7 +52,8 @@ public sealed class UsersPage : ContentPage
         _email.SearchButtonPressed += async (_, _) => await RefreshAsync();
         foreach (var role in AdminRoles) { var check = new CheckBox(); _authorizedRoles[role] = check;
             _authorizedRows.Add(new HorizontalStackLayout { Spacing = 8, Children = { check, new Label { Text = role.ToString(), VerticalOptions = LayoutOptions.Center } } }); }
-        _module.SelectedIndexChanged += (_, _) => { if (_module.SelectedItem is ModuleLocation m && _brigade.ItemsSource is List<BrigadeView> b) _brigade.ItemsSource = b.Where(x => x.ModuleIds.Contains(m.ModuleId)).ToList(); };
+        _module.SelectedIndexChanged += (_, _) => _brigade.ItemsSource = _module.SelectedItem is ModuleLocation module
+            ? _allBrigades.Where(x => x.ModuleId == module.ModuleId).ToList() : _allBrigades;
         var refresh = new Button { Text = "Actualizar lista" };
         refresh.Clicked += async (_, _) => await RefreshAsync();
         Content = new ScrollView
@@ -113,7 +115,7 @@ public sealed class UsersPage : ContentPage
             if (_module.ItemDisplayBinding is null) _module.ItemDisplayBinding = new Binding(nameof(ModuleLocation.Name));
             _module.SelectedItem = null;
             var brigades = await _diana.GetAsync<List<BrigadeView>>("brigades");
-            _brigade.ItemsSource = brigades;
+            _brigade.ItemsSource = _allBrigades = brigades;
             if (_brigade.ItemDisplayBinding is null) _brigade.ItemDisplayBinding = new Binding(nameof(BrigadeView.Name));
             _authorized = auth;
             var list = _authorizedList;

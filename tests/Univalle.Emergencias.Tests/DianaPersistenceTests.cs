@@ -19,7 +19,7 @@ namespace Univalle.Emergencias.Tests;
 public sealed class DianaPersistenceTests
 {
     [Fact]
-    public async Task DeactivatedModuleHidesFloorsButPreservesBothReferencesAndAudit() {
+    public async Task PermanentModuleAndFloorKeepTheirCatalogReferences() {
         await using var connection = new SqliteConnection("Data Source=:memory:"); await connection.OpenAsync();
         await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options);
         await db.Database.EnsureCreatedAsync();
@@ -30,14 +30,16 @@ public sealed class DianaPersistenceTests
         Assert.True(await catalog.IsActiveFloorInModuleAsync(module.ModuleId, floor.FloorId));
         Assert.False(await catalog.IsActiveFloorInModuleAsync(Guid.NewGuid(), floor.FloorId));
         var controller = new LocationsController(db, new EfAuditTrail(db, clock)); Attach(controller);
-        Assert.IsType<NoContentResult>(await controller.DeactivateModule(module.ModuleId, default));
-        Assert.Empty(await catalog.GetActiveModulesAsync()); Assert.Empty(await catalog.GetActiveFloorsAsync(module.ModuleId));
-        Assert.False(await catalog.IsActiveFloorInModuleAsync(module.ModuleId, floor.FloorId));
-        Assert.NotNull(await catalog.GetModuleAsync(module.ModuleId)); Assert.NotNull(await catalog.GetFloorAsync(floor.FloorId));
-        Assert.Single(await db.AuditEntries.ToListAsync()); Assert.Single(await db.Set<LocationFloor>().ToListAsync());
+        Assert.DoesNotContain(typeof(LocationsController).GetMethods(), method =>
+            method.GetCustomAttributes(typeof(Microsoft.AspNetCore.Mvc.Routing.HttpMethodAttribute), true)
+                .Cast<Microsoft.AspNetCore.Mvc.Routing.HttpMethodAttribute>().Any(a => a.HttpMethods.Any(m => m is "POST" or "PATCH" or "DELETE")));
+        Assert.Single(await catalog.GetActiveModulesAsync());
+        Assert.Single(await catalog.GetActiveFloorsAsync(module.ModuleId));
+        Assert.NotNull(await catalog.GetModuleAsync(module.ModuleId));
+        Assert.NotNull(await catalog.GetFloorAsync(floor.FloorId));
     }
     [Fact]
-    public async Task InactiveModuleAndFloorCanBeReactivatedInDependencyOrder() {
+    public async Task InactiveLegacyLocationsRemainHistoricalAndCannotBeReopened() {
         await using var connection = new SqliteConnection("Data Source=:memory:"); await connection.OpenAsync();
         await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options);
         await db.Database.EnsureCreatedAsync();
@@ -46,13 +48,10 @@ public sealed class DianaPersistenceTests
         db.AddRange(module, floor); await db.SaveChangesAsync();
         var controller = new LocationsController(db, new EfAuditTrail(db, new Clock())); Attach(controller);
         var catalog = new LocationCatalog(db);
-        // Un piso no se reactiva dentro de un módulo inactivo.
-        var blocked = Assert.IsType<ObjectResult>(await controller.ReactivateFloor(floor.FloorId, default));
-        Assert.Equal(409, blocked.StatusCode);
-        Assert.IsType<NoContentResult>(await controller.ReactivateModule(module.ModuleId, default));
-        Assert.IsType<NoContentResult>(await controller.ReactivateFloor(floor.FloorId, default));
-        Assert.True(await catalog.IsActiveFloorInModuleAsync(module.ModuleId, floor.FloorId));
-        Assert.Equal(2, await db.AuditEntries.CountAsync(x => x.Action.EndsWith(".reactivate")));
+        Assert.False(await catalog.IsActiveFloorInModuleAsync(module.ModuleId, floor.FloorId));
+        Assert.NotNull(await catalog.GetFloorAsync(floor.FloorId));
+        Assert.DoesNotContain(typeof(LocationsController).GetMethods(), x => x.Name.StartsWith("Reactivate"));
+        Assert.Empty(await db.AuditEntries.ToListAsync());
     }
     [Fact]
     public async Task ContactSoftDeleteRetainsIdAndDataForHistoricalReferences() {
