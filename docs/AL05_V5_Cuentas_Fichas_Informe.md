@@ -17,7 +17,7 @@ Migración: `20261129224918_Al05V5AccountsMedicalReports` (ejecutar `dotnet ef d
 - Nombre visible en toda la app: **nombre de usuario** (ya no se pide nombre completo).
 - Remitente: en Development, sin `Email:Smtp:Host`, el código se escribe en el registro de la API
   (`[DEV] Código de verificación…`). Cuando el equipo elija remitente se configura `Email:Smtp`
-  (`Host`, `Port`, `EnableSsl`, `Username`, `FromAddress`) y la contraseña por variable de entorno `Email__Smtp__Password`.
+  (`Host`, `Port`, `EnableSsl`, `Username`, `FromAddress`) y la contraseña por variable de entorno `Email__Smtp__Password`. Guía completa y prueba de envío: [AL06_Remitente_Correo.md](AL06_Remitente_Correo.md).
 
 ## 2. Correos autorizados (RF02) — SySO/Mantenimiento
 

@@ -140,24 +140,11 @@ builder.Services.AddScoped<SessionService>();
 // V5 - ALEJANDRO: registro con código de verificación (RF01/RF02)
 builder.Services.Configure<RegistrationSettings>(
     builder.Configuration.GetSection(RegistrationSettings.Section));
-builder.Services.Configure<SmtpSettings>(
-    builder.Configuration.GetSection(SmtpSettings.Section));
 builder.Services.AddScoped<AccountRegistrationService>();
 
-// Mientras el equipo no elija el remitente, Development escribe el código en el registro de la API.
-// Con Email:Smtp:Host configurado se usa el remitente real también en Development.
-if (builder.Environment.IsDevelopment()
-    && string.IsNullOrWhiteSpace(builder.Configuration["Email:Smtp:Host"]))
-{
-    builder.Services.AddScoped<IVerificationEmailSender, LoggingVerificationEmailSender>();
-}
-else
-{
-    builder.Services.AddScoped<IVerificationEmailSender, SmtpVerificationEmailSender>();
-}
-
-// Buzon de sugerencias
-builder.Services.AddScoped<SuggestionService>();
+// Remitente del código: SMTP real si Email:Smtp:Host está configurado; si no, en Development el
+// código se escribe en el registro de la API (ver docs/AL06_Remitente_Correo.md).
+builder.Services.AddVerificationEmail(builder.Configuration, builder.Environment);
 
 // ==========================================
 // SERVICIOS DE DIANA
@@ -276,6 +263,12 @@ if (args.Contains("--bootstrap-siso",
     return;
 }
 
+if (args.Contains(VerificationEmailDiagnostics.Command, StringComparer.Ordinal))
+{
+    Environment.ExitCode = await VerificationEmailDiagnostics.RunAsync(app, args);
+    return;
+}
+
 if (args.Contains("--seed-closed-incident",
         StringComparer.Ordinal))
 {
@@ -287,6 +280,7 @@ if (args.Contains("--seed-closed-incident",
 // INICIAR API
 // ==========================================
 
+app.LogVerificationEmailStatus();
 app.Run();
 
 public partial class Program;
