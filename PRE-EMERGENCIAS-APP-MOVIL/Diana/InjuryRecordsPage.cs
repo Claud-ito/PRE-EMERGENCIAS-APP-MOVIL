@@ -44,11 +44,13 @@ public sealed class InjuryRecordsPage : DianaPage
         };
         save = Action("Guardar ficha", SaveAsync);
         Form.Add(incidentPicker); Form.Add(incident);
-        Form.Add(Action("Actualizar fichas", LoadAsync)); Form.Add(rows);
+        Form.Add(Action("Actualizar fichas", LoadAsync));
         Form.Add(Heading("Ficha del accidentado"));
         Form.Add(patientName); Form.Add(career); Form.Add(age); Form.Add(damage);
         Form.Add(injury); Form.Add(description); Form.Add(careType);
         Form.Add(save); Form.Add(Action("Nueva ficha", () => { ClearForm(); return Task.CompletedTask; }));
+        Form.Add(Heading("Fichas guardadas"));
+        Form.Add(rows);
     }
 
     private async Task SaveAsync()
@@ -100,12 +102,18 @@ public sealed class InjuryRecordsPage : DianaPage
         var records = await Api.GetAsync<List<InjuryRecordView>>($"incidents/{id}/injury-records");
         if (records.Count == 0) rows.Add(new Label { Text = "Sin fichas registradas. El incidente puede continuar sin accidentados." });
         foreach (var item in records) {
-            rows.Add(new Label { Text =
+            var card = new VerticalStackLayout { Spacing = 8 };
+            card.Add(new Label { Text =
                 $"{item.PatientName} · {item.Age} años · {Levels.First(x => x.Value == item.DamageLevel).Label}\n" +
                 $"Carrera: {item.Career}\nLesión: {item.Injury} · Atención {item.CareType}\n" +
                 $"Registro (Bolivia): {item.CreatedAtUtc.ToOffset(TimeSpan.FromHours(-4)):dd/MM/yyyy HH:mm} · {item.PhysicianUsername}" });
-            rows.Add(Action("Modificar", () => { Edit(item); return Task.CompletedTask; }));
-            rows.Add(Action("Descargar ficha PDF", () => DownloadAsync(item)));
+            card.Add(Action("Modificar", async () =>
+            {
+                Edit(item);
+                await ((ScrollView)Content).ScrollToAsync(patientName, ScrollToPosition.Start, true);
+            }));
+            card.Add(Action("Descargar ficha PDF", () => DownloadAsync(item)));
+            rows.Add(new Border { Padding = 14, Content = card });
         }
     }
 
