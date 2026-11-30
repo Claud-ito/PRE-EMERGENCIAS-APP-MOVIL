@@ -14,10 +14,10 @@ public sealed class ConfirmedBrigadeLeader(AppDbContext db, IServerClock clock)
     public async Task RecordAsync(Guid userId, CancellationToken ct)
     {
         var brigade = await (from user in db.Users
-            join grant in db.Set<LeaderAuthorization>() on user.NormalizedEmail equals grant.NormalizedEmail
+            join grant in db.AuthorizedEmails on user.NormalizedEmail equals grant.NormalizedEmail
             join team in db.Set<Brigade>() on grant.ModuleId equals team.ModuleId
-            where user.UserId == userId && user.IsActive && user.Role == UserRole.LiderBrigada &&
-                user.ConfirmedNormalizedEmail == grant.NormalizedEmail
+            where user.UserId == userId && user.DeletedAtUtc == null && user.Role == UserRole.LiderBrigada &&
+                user.EmailVerifiedAtUtc != null && ("," + grant.Roles + ",").Contains(",LiderBrigada,")
             select team).Include(x => x.Members).SingleOrDefaultAsync(ct);
         if (brigade is null || await db.Set<BrigadeModuleAssignment>().AnyAsync(x => x.BrigadeId == brigade.BrigadeId &&
             x.EndedAtUtc == null && x.LeaderUserId == userId, ct)) return;

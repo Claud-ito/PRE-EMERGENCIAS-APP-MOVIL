@@ -6,6 +6,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Univalle.Emergencias.Api.Data;
 using Univalle.Emergencias.Api.Diana;
+using Univalle.Emergencias.Api.Medical;
+using Univalle.Emergencias.Contracts.Medical;
 using Univalle.Emergencias.Api.Incidents;
 using Univalle.Emergencias.Api.Services;
 using Univalle.Emergencias.Contracts.Diana;
@@ -53,8 +55,8 @@ public sealed class DianaIncidentIntegrationTests
         controller.HttpContext.Items[DianaAccessAttribute.ActorKey] = new AuthenticatedUser(physician, true, UserRole.Medico, new HashSet<string> { PermissionCodes.RecordInjury });
         var initial = Assert.IsType<OkObjectResult>(await controller.List(first.IncidentId, default));
         Assert.Empty(Assert.IsAssignableFrom<IEnumerable<InjuryRecordView>>(initial.Value));
-        Assert.IsType<OkObjectResult>(await controller.Create(first.IncidentId, new(true), default));
-        Assert.IsType<OkObjectResult>(await controller.Create(first.IncidentId, new(true), default));
+        Assert.IsType<CreatedAtActionResult>(await controller.Create(first.IncidentId, MedicalSamples.Input(), default));
+        Assert.IsType<CreatedAtActionResult>(await controller.Create(first.IncidentId, MedicalSamples.Input(), default));
         var list = Assert.IsType<OkObjectResult>(await controller.List(first.IncidentId, default));
         Assert.Equal(2, Assert.IsAssignableFrom<IEnumerable<InjuryRecordView>>(list.Value).Count());
         Assert.All(await db.Set<InjuryRecord>().ToListAsync(), item => {

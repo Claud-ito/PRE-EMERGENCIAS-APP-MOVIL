@@ -8,18 +8,21 @@ La API ASP.NET Core y la app MAUI compartían DTO en `Univalle.Emergencias.Contr
 
 ## RF04 y RF05 · Estructura institucional
 
-1. SySO o Mantenimiento registra el correo del primer líder con `PUT /api/v1/structure/authorizations/{code}`. El código identifica la autorización y se reserva un identificador de módulo. Los dominios permitidos los configura la institución en `Identity:InstitutionalEmailDomains`. Si faltan, la operación responde 503.
+1. SySO o Mantenimiento registra el correo del primer líder con `PUT /api/v1/structure/authorizations/{code}`. El código identifica la autorización y se reserva un identificador de módulo. Los dominios permitidos los configura la institución en `Registration:InstitutionalEmailDomains`. Si faltan, la operación responde 503.
 2. La API cruza la autorización con una sesión activa, el rol de líder y el correo confirmado de la cuenta. `GET /api/v1/structure/mine` devuelve el código reservado, estructura, pisos, integrantes oficiales y tareas por especialidad. Antes de confirmar o después de perder el vínculo responde 403.
 3. Desde **Catálogos y atención → Mi brigada** el líder indica nombre de módulo, pisos y nombre de brigada. `POST /api/v1/structure/mine` guarda la estructura, la asignación y su auditoría en una transacción. La API obtiene el módulo de la autorización. Una segunda alta responde 409. Las ubicaciones existentes admiten edición de sus datos descriptivos. La API carece de rutas de baja, reactivación y eliminación de módulos y pisos.
 4. `Brigades.ModuleId` es una FK obligatoria y única a `LocationModules`. La creación conjunta en la API asegura que el módulo nazca con su brigada. SQL rechaza una segunda brigada para ese módulo. La tabla de intervalos conserva las asignaciones históricas y restringe a una por brigada y módulo mientras esté abierta.
 5. SySO y Mantenimiento pueden reemplazar la nómina oficial mediante `PUT /api/v1/brigades/{id}/members`. El cuerpo es la lista completa de cuentas y especialidades. El backend comprueba el rol del operador, los integrantes activos, las especialidades y los duplicados. Los líderes disponen de consulta. Los brigadistas carecen de una operación de autoasignación.
 6. Para sustituir un líder, administración actualiza el correo sobre el mismo código. El líder saliente pierde acceso por el vínculo aunque tenga una sesión anterior. La cuenta sustituta requiere su rol y su correo confirmado. Se conservan los ID de brigada, módulo, pisos, integrantes e incidentes. Los intervalos cerrados y las convocatorias guardan sus propios datos históricos. La eliminación de una cuenta carece de cascada hacia esta estructura.
 
-### Integración con Alejandro y Diana
+### Integración con main · 30 de noviembre
 
-- **Alejandro.** RF01/RF02 es propietario del envío del código, su verificación y la asignación de roles. Después de verificar el código debe guardar en la cuenta el correo normalizado exacto en `ConfirmedNormalizedEmail`. Para un líder debe guardar primero su cuenta y su rol y llamar a `ConfirmedBrigadeLeader.RecordAsync(userId, ct)` dentro de la misma transacción. El método registra el intervalo del sustituto si hay brigada existente y admite repetición. La API resuelve el acceso con los datos actuales. Cambiar el correo borra la prueba anterior. La entrega requiere definir los dominios institucionales efectivos y conectar el remitente de códigos.
-- **Diana.** La pantalla administrativa definitiva puede consumir la autorización por código y la actualización de integrantes. `BrigadeView` expone un único `moduleId` y un `leaderUserId` anulable durante una sustitución. El listado administrativo y la pantalla de consulta/alta del líder ya consumen el modelo V5. Los endpoints de fichas médicas e informes quedan bajo sus respectivos responsables.
-- **Datos de ensayo.** Las pruebas fijan el correo confirmado solo en sus bases desechables. El servidor de la aplicación exige la confirmación para otorgar acceso al líder. Las pruebas de esta entrega no envían correo institucional real.
+- El registro administrativo de Alejandro (`AuthorizedEmails`) es la fuente de correos, roles y vínculos. El código de un solo uso establece `EmailVerifiedAtUtc` y registra el relevo en el historial de brigada dentro de la transacción. El estado personal Inactiva conserva los permisos de la cuenta hasta su eliminación según RF03.
+- Desde Usuarios, SySO o Mantenimiento puede autorizar el rol de líder antes de que exista el módulo. Tras verificar su correo, el primer líder registra el código, el módulo, sus pisos y la brigada desde Mi brigada. Para sustituirlo se edita el registro oficial conservando el vínculo. La ruta por código también actualiza ese mismo registro. Los dominios institucionales se configuran en `Registration:InstitutionalEmailDomains`.
+- La tarjeta de incidentes conserva los aportes, relevos, fichas e informes de main. El estado inicial corresponde al módulo original y cada ampliación se muestra por separado. Los registros de convocatoria y de preferencia AUTO incluyen la auditoría de Said.
+- La migración `IntegrateAuthorizedModuleLeaders` integra las reservas de código anteriores y los vínculos administrativos, y conserva las tablas históricas. Se comprueba en LocalDB temporal. El remitente de códigos institucionales se configura en el entorno de despliegue.
+
+En la verificación de esta fusión pasaron las 70 pruebas con SQLite y SQL Server LocalDB y las 68 comprobaciones HTTP y de modelo. La solución compiló para Android y Windows. El ensayo HTTP conservó el plazo al reiniciar la API y emitió una convocatoria al líder a los 120,94 segundos.
 
 ## RF09 y RF13 · Coordinación
 
@@ -54,7 +57,7 @@ powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts/windows/Verifi
 
 Para aplicar el esquema en otra base de desarrollo, revisar primero sus parejas vigentes, seleccionar la conexión local y ejecutar `dotnet ef database update --project src/Univalle.Emergencias.Api`. El esquema se generó con `dotnet ef migrations add JorgeStructureAndCalloutsV5 --project src/Univalle.Emergencias.Api --output-dir Data/Migrations`. Para probar interactivamente, usar [Jorge_V5.http](Jorge_V5.http) con sesiones propias del entorno y una cobertura vigente.
 
-## Evidencia
+## Evidencia de la rama de Jorge antes de integrar main
 
 | Comprobación | Resultado |
 | --- | --- |

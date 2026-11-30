@@ -41,11 +41,12 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
     }
 
     private CalloutService Calls(AppDbContext db) => new(db, new Lookup(leader),
-        new PersistentNotificationSender(db, clock), clock);
+        new PersistentNotificationSender(db, clock), clock, new EfAuditTrail(db, clock));
 
     private CoordinationController Controller(AppDbContext db, Guid actor)
     {
-        var controller = new CoordinationController(db, Calls(db), clock) {
+        var controller = new CoordinationController(db, Calls(db), clock,
+            new EfAuditTrail(db, clock)) {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
         controller.HttpContext.Items[RequirePermissionAttribute.ActorKey] =
@@ -102,6 +103,8 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
             output.WriteLine($"{call.Channel} {call.SenderUserId?.ToString() ?? "Sistema"} -> {call.RecipientUserId} {call.OccurredAtUtc:O}");
         }
         Assert.Equal(expectAuto ? 1 : 0, await recovered.NotificationEntries.CountAsync(x => x.Type == "incident.auto"));
+        Assert.Equal(manual || expectAuto ? 1 : 0,
+            await recovered.AuditEntries.CountAsync(x => x.Action.StartsWith("incident.callout.")));
     }
 
     [Fact]
@@ -147,7 +150,8 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
         var incident = new Incident { IncidentId = Guid.NewGuid(), CurrentCoordinatorUserId = coordinator };
         db.Incidents.Add(incident);
         await db.SaveChangesAsync();
-        var schedules = new ScheduleManagementService(db, new Identity(coordinator));
+        var schedules = new ScheduleManagementService(db, new Identity(coordinator),
+            new EfAuditTrail(db, clock));
         var shift = await schedules.CreateScheduleAsync(new(DayOfWeek.Monday, new(8, 0), new(16, 0)));
         await schedules.UpdateScheduleAsync(shift.WorkScheduleId, new(DayOfWeek.Monday, new(9, 0), new(17, 0)));
         await schedules.DeactivateScheduleAsync(shift.WorkScheduleId);
@@ -159,6 +163,11 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
         Assert.IsType<NoContentResult>(await Controller(db, next).Accept(handoff.Id, default));
         Assert.Equal(next, (await db.Incidents.AsNoTracking().SingleAsync()).CurrentCoordinatorUserId);
         Assert.NotNull(handoff.AcceptedAtUtc);
+        Assert.Contains(db.AuditEntries, x => x.Action == "schedule.create" && x.ActorUserId == coordinator);
+        Assert.Contains(db.AuditEntries, x => x.Action == "schedule.update" && x.ActorUserId == coordinator);
+        Assert.Contains(db.AuditEntries, x => x.Action == "schedule.deactivate" && x.ActorUserId == coordinator);
+        Assert.Contains(db.AuditEntries, x => x.Action == "coordination.handoff.propose" && x.IncidentId == incident.IncidentId);
+        Assert.Contains(db.AuditEntries, x => x.Action == "coordination.handoff.accept" && x.ActorUserId == next);
     }
 
     [Fact]
@@ -176,6 +185,8 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
         clock.Now += TimeSpan.FromMinutes(5);
         Assert.True(await Calls(db).RegisterAsync(incident.IncidentId, null, default));
         Assert.Single(await db.Callouts.ToListAsync());
+        Assert.Contains(db.AuditEntries, x => x.Action == "coordination.auto.disable" && x.ActorUserId == coordinator);
+        Assert.Contains(db.AuditEntries, x => x.Action == "coordination.auto.enable" && x.ActorUserId == coordinator);
     }
 
     [Fact]
@@ -183,7 +194,8 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
     {
         await using var database = await SqliteIncidentDatabase.CreateAsync();
         await using var db = database.NewContext();
-        var manager = new ScheduleManagementService(db, new Identity(coordinator));
+        var manager = new ScheduleManagementService(db, new Identity(coordinator),
+            new EfAuditTrail(db, clock));
         var monday = new DateOnly(2026, 11, 23);
         await manager.CreateScheduleAsync(new(DayOfWeek.Monday, new(8, 0), new(12, 0)));
         await manager.CreateScheduleAsync(new(DayOfWeek.Wednesday, new(8, 0), new(12, 0)));
@@ -193,7 +205,8 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
         Assert.Equal(coordinator, day[1].CoordinatorUserId);
         Assert.Null(day[0].CoordinatorUserId);
         Assert.Null(day[2].CoordinatorUserId);
-        var other = new ScheduleManagementService(db, new Identity(Guid.NewGuid()));
+        var other = new ScheduleManagementService(db, new Identity(Guid.NewGuid()),
+            new EfAuditTrail(db, clock));
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             other.CreateExceptionAsync(monday, true, new(13, 0), new(15, 0), null));
         await Assert.ThrowsAsync<KeyNotFoundException>(() => other.RemoveExceptionAsync(special.ScheduleExceptionId, default));
@@ -201,6 +214,9 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
         Assert.Null(Assert.Single(await manager.CalendarAsync(monday, default)).CoordinatorUserId);
         await manager.RemoveExceptionAsync(special.ScheduleExceptionId, default);
         Assert.Equal(coordinator, (await manager.CalendarAsync(monday, default))[1].CoordinatorUserId);
+        Assert.Contains(db.AuditEntries, x => x.Action == "schedule.exception.create" && x.ActorUserId == coordinator);
+        Assert.Contains(db.AuditEntries, x => x.Action == "schedule.exception.update" && x.ActorUserId == coordinator);
+        Assert.Contains(db.AuditEntries, x => x.Action == "schedule.exception.deactivate" && x.ActorUserId == coordinator);
     }
 
     [Theory]
@@ -218,14 +234,14 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
         {
             UserAccount Account(string name, UserRole role) => new() {
                 UserId = Guid.NewGuid(), Role = role, Username = name, NormalizedUsername = name,
-                NormalizedEmail = name + "@CAMPUS.TEST", ConfirmedNormalizedEmail = name + "@CAMPUS.TEST" };
+                NormalizedEmail = name + "@CAMPUS.TEST", EmailVerifiedAtUtc = clock.UtcNow };
             var officer = Account("Leader" + code, UserRole.LiderBrigada);
             var responder = Account("Member" + code, UserRole.Brigadista);
             var module = new LocationModule { ModuleId = Guid.NewGuid(), Code = code, Name = code };
             var brigade = new Brigade { BrigadeId = Guid.NewGuid(), ModuleId = module.ModuleId,
                 Name = "Brigada " + code, LeaderUserId = officer.UserId };
-            db.AddRange(module, brigade, officer, responder, new LeaderAuthorization {
-                ModuleId = module.ModuleId, ModuleCode = code, NormalizedEmail = officer.NormalizedEmail },
+            db.AddRange(module, brigade, officer, responder, new AuthorizedEmail { AuthorizedEmailId = Guid.NewGuid(), Email = officer.Email, Roles = "LiderBrigada",
+                ModuleId = module.ModuleId, LeaderModuleCode = code, NormalizedEmail = officer.NormalizedEmail },
                 new BrigadeMembership { BrigadeId = brigade.BrigadeId, UserId = responder.UserId, Specialty = "Evacuación" });
             modules.Add(module); brigades.Add(brigade); officers.Add(officer.UserId); responders.Add(responder.UserId);
         }
@@ -235,7 +251,7 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
         await db.SaveChangesAsync();
         var lookup = new BrigadeLeaderLookup(db);
         var sender = new PersistentNotificationSender(db, clock);
-        var service = new CalloutService(db, lookup, sender, clock);
+        var service = new CalloutService(db, lookup, sender, clock, new EfAuditTrail(db, clock));
         Assert.False(await service.RegisterAsync(id, coordinator, default, modules[1].ModuleId));
         Assert.True(await service.RegisterAsync(id, automatic ? null : coordinator, default));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.RegisterAsync(id, leader, default, modules[1].ModuleId));

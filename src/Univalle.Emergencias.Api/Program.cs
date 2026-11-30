@@ -137,6 +137,25 @@ builder.Services.AddScoped<
 
 builder.Services.AddScoped<SessionService>();
 
+// V5 - ALEJANDRO: registro con código de verificación (RF01/RF02)
+builder.Services.Configure<RegistrationSettings>(
+    builder.Configuration.GetSection(RegistrationSettings.Section));
+builder.Services.Configure<SmtpSettings>(
+    builder.Configuration.GetSection(SmtpSettings.Section));
+builder.Services.AddScoped<AccountRegistrationService>();
+
+// Mientras el equipo no elija el remitente, Development escribe el código en el registro de la API.
+// Con Email:Smtp:Host configurado se usa el remitente real también en Development.
+if (builder.Environment.IsDevelopment()
+    && string.IsNullOrWhiteSpace(builder.Configuration["Email:Smtp:Host"]))
+{
+    builder.Services.AddScoped<IVerificationEmailSender, LoggingVerificationEmailSender>();
+}
+else
+{
+    builder.Services.AddScoped<IVerificationEmailSender, SmtpVerificationEmailSender>();
+}
+
 // Buzon de sugerencias
 builder.Services.AddScoped<SuggestionService>();
 
@@ -183,6 +202,10 @@ builder.Services.AddScoped<
 builder.Services.AddIncidentModule();
 builder.Services.AddScoped<Univalle.Emergencias.Api.Coordination.CalloutService>();
 builder.Services.AddHostedService<Univalle.Emergencias.Api.Coordination.AutoWorker>();
+
+// V5: informe final único al cerrarse el buzón de sugerencias (RF21)
+builder.Services.AddScoped<Univalle.Emergencias.Api.Reports.IncidentFinalReportService>();
+builder.Services.AddHostedService<Univalle.Emergencias.Api.Reports.IncidentFinalReportWorker>();
 
 // ==========================================
 // SUSTITUCIONES DE DESARROLLO

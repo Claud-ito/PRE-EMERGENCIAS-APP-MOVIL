@@ -39,6 +39,17 @@ public sealed class AppDbContext(
     public DbSet<UserSession> UserSessions =>
         Set<UserSession>();
 
+    // V5 - ALEJANDRO: registro con código y correos autorizados
+    public DbSet<PendingRegistration> PendingRegistrations =>
+        Set<PendingRegistration>();
+
+    public DbSet<AuthorizedEmail> AuthorizedEmails =>
+        Set<AuthorizedEmail>();
+
+    // V5 - ALEJANDRO: informe final del incidente (RF21)
+    public DbSet<Reports.IncidentFinalReport> IncidentFinalReports =>
+        Set<Reports.IncidentFinalReport>();
+
     // ==========================================
     // BUZON DE SUGERENCIAS
     // ==========================================

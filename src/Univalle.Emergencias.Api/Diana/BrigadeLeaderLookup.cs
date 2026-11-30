@@ -23,15 +23,15 @@ public sealed class BrigadeLeaderLookup(AppDbContext db) : IBrigadeLeaderLookup
                 roster.Select(x => new BrigadeMember(x.UserId, x.Specialty)).ToArray());
         }
         var leader = await (from brigade in db.Set<Brigade>()
-            join grant in db.Set<LeaderAuthorization>() on brigade.ModuleId equals grant.ModuleId
+            join grant in db.AuthorizedEmails on brigade.ModuleId equals grant.ModuleId
             join user in db.Users on grant.NormalizedEmail equals user.NormalizedEmail
-            where brigade.ModuleId == moduleId && brigade.IsActive && user.IsActive &&
-                user.Role == Contracts.Identity.UserRole.LiderBrigada && user.ConfirmedNormalizedEmail == grant.NormalizedEmail
+            where brigade.ModuleId == moduleId && brigade.IsActive && user.DeletedAtUtc == null &&
+                user.Role == Contracts.Identity.UserRole.LiderBrigada && user.EmailVerifiedAtUtc != null && ("," + grant.Roles + ",").Contains(",LiderBrigada,")
             select new { brigade.BrigadeId, user.UserId }).SingleOrDefaultAsync(ct);
         if (leader is null) return null;
         var members = await (from member in db.Set<BrigadeMembership>()
             join user in db.Users on member.UserId equals user.UserId
-            where member.BrigadeId == leader.BrigadeId && user.IsActive &&
+            where member.BrigadeId == leader.BrigadeId && user.DeletedAtUtc == null &&
                 (user.Role == Contracts.Identity.UserRole.LiderBrigada || user.Role == Contracts.Identity.UserRole.Brigadista)
             select new BrigadeMember(member.UserId, member.Specialty)).ToArrayAsync(ct);
         return new(leader.UserId, leader.BrigadeId, moduleId, members);

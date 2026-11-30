@@ -9,7 +9,7 @@ public sealed class LeaderStructurePage(DianaApiClient api, IDianaMobileSession 
 {
     private sealed record Team(Guid BrigadeId, string Name);
     private sealed record SpecialtyTask(Guid IncidentId, string Specialty, string Result, DateTimeOffset? RecordedAtUtc);
-    private sealed record Structure(Guid ModuleId, string ModuleCode, ModuleLocation? Module, FloorLocation[] Floors,
+    private sealed record Structure(Guid? ModuleId, string ModuleCode, ModuleLocation? Module, FloorLocation[] Floors,
         Team? Brigade, BrigadeMemberView[] Members, SpecialtyTask[] Tasks);
 
     protected override async Task LoadAsync()
@@ -19,13 +19,15 @@ public sealed class LeaderStructurePage(DianaApiClient api, IDianaMobileSession 
         Form.Add(Heading(info.Module?.Name ?? info.ModuleCode));
         if (info.Brigade is null)
         {
+            var code = new Entry { Placeholder = "Código del módulo", MaxLength = 30, Text = info.ModuleCode };
+            if (string.IsNullOrWhiteSpace(info.ModuleCode)) Form.Add(code);
             var name = new Entry { Placeholder = "Nombre del módulo", MaxLength = 150 };
             var brigade = new Entry { Placeholder = "Nombre de la brigada", MaxLength = 150 };
             var floors = new Editor { Placeholder = "Un piso por línea" };
             Form.Add(name); Form.Add(brigade); Form.Add(floors);
             Form.Add(Action("Crear módulo, pisos y brigada", async () => {
                 await Api.SendAsync(HttpMethod.Post, "structure/mine", new {
-                    ModuleName = Required(name, "el módulo", 150), BrigadeName = Required(brigade, "la brigada", 150),
+                    ModuleCode = Required(code, "el código", 30), ModuleName = Required(name, "el módulo", 150), BrigadeName = Required(brigade, "la brigada", 150),
                     Floors = (floors.Text ?? "").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
                 });
                 await LoadAsync();

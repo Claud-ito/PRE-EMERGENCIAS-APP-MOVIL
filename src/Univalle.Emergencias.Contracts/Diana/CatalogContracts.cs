@@ -24,11 +24,6 @@ public interface IBrigadeUserDirectory
     Task<IReadOnlyList<BrigadeUser>> GetAssignableUsersAsync(CancellationToken cancellationToken = default);
 }
 
-/// <summary>Base de RF10; no contiene datos clínicos pendientes de validación de SySO.</summary>
-public sealed record InjuryRecordView(Guid InjuryRecordId, Guid IncidentId, Guid PhysicianUserId,
-    DateTimeOffset CreatedAtUtc);
-public sealed record CreateInjuryRecordInput(bool EvaluatedOrAttended);
-
 public sealed record InjuryIncidentView(Guid IncidentId, string ModuleName, string FloorName,
     string Status, DateTimeOffset OpenedAtUtc);
 

@@ -22,10 +22,10 @@ public sealed class LocationsController(AppDbContext db, IAuditTrail audit) : Di
         if (!item.IsActive) return Error(409, "inactive_module", "El módulo está inactivo.");
         var code = input.Code.Trim().ToUpperInvariant();
         if (await Db.Set<LocationModule>().AnyAsync(x => x.ModuleId != id && x.Code == code, ct)) return Error(409, "duplicate_module", "El código ya existe.");
-        var grant = await Db.Set<LeaderAuthorization>().SingleOrDefaultAsync(x => x.ModuleId == id, ct);
-        if (await Db.Set<LeaderAuthorization>().AnyAsync(x => x.ModuleCode == code && x.ModuleId != id, ct))
+        var grant = await Db.AuthorizedEmails.SingleOrDefaultAsync(x => x.ModuleId == id && x.LeaderModuleCode != null, ct);
+        if (await Db.AuthorizedEmails.AnyAsync(x => x.LeaderModuleCode == code && x.ModuleId != id, ct))
             return Error(409, "reserved_module_code", "El código está reservado para otro módulo.");
-        if (grant is not null) grant.ModuleCode = code;
+        if (grant is not null) grant.LeaderModuleCode = code;
         item.Code = code; item.Name = input.Name.Trim();
         return await SaveAsync("location.module.update", "LocationModule", id, ct);
     }

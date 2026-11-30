@@ -26,19 +26,74 @@ public sealed class MobileSession(HttpClient http, IApiEndpointSettings settings
     public string? DisplayName { get; private set; }
     public event Action? Changed;
 
-    public async Task<MobileLoginResult> LoginAsync(string? username, string? password)
+    public async Task<MobileLoginResult> BeginRegistrationAsync(string? email, string? username, string? password, AccountKind kind, UserRole? role)
     {
-        if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
-            return new(false, "Escribe usuario y contraseña.");
+        if (!TryBaseUrl(out var baseUrl, out var error)) return new(false, error);
+        try
+        {
+            using var response = await http.PostAsJsonAsync(new Uri(new Uri(baseUrl + "/"), AuthRoutes.Register),
+                new RegisterAccountRequest(email?.Trim(), username?.Trim(), password, kind, role), Json);
+            if (response.IsSuccessStatusCode) return new(true, "Enviamos un código a tu correo. Revisa también spam.");
+            return new(false, await ReadErrorAsync(response));
+        }
+        catch (HttpRequestException) { return new(false, "No se pudo conectar con el servidor."); }
+    }
+
+    public async Task<MobileLoginResult> VerifyRegistrationAsync(string? email, string? code)
+    {
+        if (!TryBaseUrl(out var baseUrl, out var error)) return new(false, error);
+        try
+        {
+            using var response = await http.PostAsJsonAsync(new Uri(new Uri(baseUrl + "/"), AuthRoutes.VerifyRegistration),
+                new VerifyRegistrationRequest(email?.Trim(), code?.Trim()), Json);
+            if (!response.IsSuccessStatusCode) return new(false, await ReadErrorAsync(response));
+            var login = await response.Content.ReadFromJsonAsync<LoginResponse>(Json);
+            if (login is null || string.IsNullOrWhiteSpace(login.AccessToken)) return new(false, "La respuesta de acceso está incompleta.");
+            Preferences.Default.Set(InitializedKey, true);
+            await SecureStorage.Default.SetAsync(TokenKey, login.AccessToken);
+            await SecureStorage.Default.SetAsync(EndpointKey, baseUrl);
+            SetUser(login.User);
+            return new(true, "Correo confirmado. Sesión iniciada.");
+        }
+        catch (HttpRequestException) { return new(false, "No se pudo conectar con el servidor."); }
+        catch (Exception) { return new(false, "No se pudo guardar la sesión en este dispositivo."); }
+    }
+
+    public async Task<MobileLoginResult> ResendRegistrationCodeAsync(string? email)
+    {
+        if (!TryBaseUrl(out var baseUrl, out var error)) return new(false, error);
+        try
+        {
+            using var response = await http.PostAsJsonAsync(new Uri(new Uri(baseUrl + "/"), AuthRoutes.ResendRegistrationCode),
+                new ResendRegistrationCodeRequest(email?.Trim()), Json);
+            return response.IsSuccessStatusCode ? new(true, "Si el registro está pendiente, enviamos otro código.") : new(false, await ReadErrorAsync(response));
+        }
+        catch (HttpRequestException) { return new(false, "No se pudo conectar con el servidor."); }
+    }
+
+    private static async Task<string> ReadErrorAsync(HttpResponseMessage response)
+    {
+        try { using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            if (body.RootElement.TryGetProperty("title", out var title)) return title.GetString() ?? "No se pudo completar la operación.";
+            if (body.RootElement.TryGetProperty("detail", out var detail)) return detail.GetString() ?? "No se pudo completar la operación.";
+        } catch (JsonException) { }
+        return "No se pudo completar la operación.";
+    }
+
+    /// <summary>RF01 V5: el ingreso es con correo y contraseña.</summary>
+    public async Task<MobileLoginResult> LoginAsync(string? email, string? password)
+    {
+        if (string.IsNullOrWhiteSpace(email) || string.IsNullOrEmpty(password))
+            return new(false, "Escribe correo y contraseña.");
         if (!TryBaseUrl(out var baseUrl, out var error))
             return new(false, error);
         try
         {
             using var response = await http.PostAsJsonAsync(
                 new Uri(new Uri(baseUrl + "/"), AuthRoutes.Login),
-                new LoginRequest(username.Trim(), password), Json);
+                new LoginRequest(email.Trim(), password), Json);
             if (response.StatusCode == HttpStatusCode.Unauthorized)
-                return new(false, "Usuario, contraseña o cuenta no válidos.");
+                return new(false, "Correo o contraseña incorrectos.");
             if (!response.IsSuccessStatusCode)
                 return new(false, "No se pudo iniciar sesión. Intenta de nuevo.");
             var login = await response.Content.ReadFromJsonAsync<LoginResponse>(Json);
@@ -166,8 +221,8 @@ public sealed class MobileSession(HttpClient http, IApiEndpointSettings settings
     private void SetUser(SessionUser user)
     {
         CurrentUser = new AuthenticatedUser(
-            user.UserId, true, user.Role, user.Permissions.ToHashSet(StringComparer.Ordinal));
-        DisplayName = user.FullName;
+            user.UserId, user.IsActive, user.Role, user.Permissions.ToHashSet(StringComparer.Ordinal));
+        DisplayName = user.Username;
         Changed?.Invoke();
     }
 

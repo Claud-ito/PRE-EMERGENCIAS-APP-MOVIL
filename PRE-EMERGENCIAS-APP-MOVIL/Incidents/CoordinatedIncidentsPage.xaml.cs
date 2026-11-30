@@ -1,63 +1,132 @@
-using PRE_EMERGENCIAS_APP_MOVIL.Services;
 using PRE_EMERGENCIAS_APP_MOVIL.Coordination;
-using Univalle.Emergencias.Contracts.Turns;
-using Univalle.Emergencias.Contracts.Locations;
+using PRE_EMERGENCIAS_APP_MOVIL.Identity;
+using PRE_EMERGENCIAS_APP_MOVIL.Services;
 using Univalle.Emergencias.Contracts.Incidents;
+using Univalle.Emergencias.Contracts.Notifications;
+using Univalle.Emergencias.Contracts.Turns;
+using Univalle.Emergencias.Contracts.Reports;
 
 namespace PRE_EMERGENCIAS_APP_MOVIL.Incidents;
 
 /// <summary>
-/// AL-02: seguimiento mínimo del coordinador; muestra cada incidente activo y sus aportes.
+/// Pestaña Incidentes del encargado (RF08 + RF09). Reúne lo que antes estaba en Avisos, Mis incidentes y Turnos:
+/// una tarjeta por incidente con la alerta inicial en la cabecera, un contador de aportes nuevos,
+/// el historial de aportes al tocarla, la convocatoria al líder y el relevo.
 /// La reevaluación y las órdenes completas pertenecen a RF12 (Sprint 3).
 /// </summary>
 public partial class CoordinatedIncidentsPage : ContentPage
 {
+    private static readonly TimeSpan Bolivia = TimeSpan.FromHours(-4);
+    private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(2);
+
     private readonly IncidentApiClient _api;
-    private bool _loading;
+    private readonly CoordinationClient _coordination;
+    private readonly MobileSession _session;
+    private readonly HashSet<Guid> _expanded = [];
+    private readonly Dictionary<Guid, CoordinatorOption> _selectedRecipient = [];
 
-    private readonly CoordinationClient coordination;
-    private readonly IDispatcherTimer timer;
+    private List<CoordinatedIncidentView> _incidents = [];
+    private List<InboxItem> _alerts = [];
+    private List<HandoffView> _handoffs = [];
+    private List<CoordinatorOption> _coordinators = [];
+    private List<Univalle.Emergencias.Contracts.Locations.ModuleLocation> _modules = [];
+    private List<CalloutView> _calls = [];
+    private List<IncidentFinalReportCard> _finalReports = [];
+    private Guid? _coordinatorsFor;
+    private string? _renderedSignature;
+    private CancellationTokenSource? _polling;
+    private bool _visible;
+    private bool _busy;
 
-    public CoordinatedIncidentsPage(IncidentApiClient api, CoordinationClient coordination)
+    public CoordinatedIncidentsPage(IncidentApiClient api, CoordinationClient coordination, MobileSession session)
     {
         InitializeComponent();
         _api = api;
-        this.coordination = coordination;
-        timer = Dispatcher.CreateTimer();
-        timer.Interval = TimeSpan.FromSeconds(5);
-        timer.Tick += async (_, _) => await LoadAsync();
+        _coordination = coordination;
+        _session = session;
+        _session.Changed += () => Dispatcher.Dispatch(() =>
+        {
+            _expanded.Clear();
+            _selectedRecipient.Clear();
+            _incidents = [];
+            _alerts = [];
+            _handoffs = [];
+            _finalReports = [];
+            _renderedSignature = null;
+            HandoffsLayout.Children.Clear();
+            IncidentsLayout.Children.Clear();
+            FinalReportsLayout.Children.Clear();
+            StatusLabel.Text = MessageLabel.Text = string.Empty;
+            Restart();
+        });
     }
 
-    protected override async void OnAppearing()
+    protected override void OnAppearing()
     {
         base.OnAppearing();
-        timer.Start();
-        await LoadAsync();
+        _visible = true;
+        Restart();
     }
 
-    protected override void OnDisappearing() { timer.Stop(); base.OnDisappearing(); }
+    protected override void OnDisappearing()
+    {
+        _visible = false;
+        Restart();
+        base.OnDisappearing();
+    }
 
     private async void OnRefreshing(object? sender, EventArgs e)
     {
-        await LoadAsync();
+        await LoadAsync(force: true);
         Refresher.IsRefreshing = false;
     }
 
-    private async Task LoadAsync()
+    private void Restart()
     {
-        if (_loading)
+        _polling?.Cancel();
+        if (_visible && _session.CurrentUser is not null)
         {
-            return;
+            _polling = new CancellationTokenSource();
+            _ = PollAsync(_polling);
         }
+    }
 
-        _loading = true;
-
-        StatusLabel.Text = "Consultando...";
+    /// <summary>Consulta periódica mientras la pestaña está visible: un aporte o caso nuevo aparece sin tocar nada.</summary>
+    private async Task PollAsync(CancellationTokenSource source)
+    {
+        var ct = source.Token;
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            while (!ct.IsCancellationRequested)
+            {
+                await LoadAsync(force: false, ct);
+                await Task.Delay(PollInterval, ct);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        finally
+        {
+            if (_polling == source) _polling = null;
+            source.Dispose();
+        }
+    }
+
+    private async Task LoadAsync(bool force, CancellationToken ct = default)
+    {
+        var user = _session.CurrentUser?.UserId;
+        if (user is null) return;
+        if (_busy)
+        {
+            if (!force) return;
+            // Una acción del usuario espera a que termine la consulta periódica en curso.
+            while (_busy) await Task.Delay(100, ct);
+        }
+        _busy = true;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(12));
             var result = await _api.GetAssignedAsync(timeout.Token);
-            IncidentsLayout.Children.Clear();
             if (!result.Succeeded)
             {
                 StatusLabel.Text = result.Failure == ApiFailureKind.Forbidden
@@ -66,71 +135,357 @@ public partial class CoordinatedIncidentsPage : ContentPage
                 return;
             }
 
-            var incidents = result.Value!;
-            StatusLabel.Text = incidents.Count == 0
-                ? "No tienes incidentes activos asignados."
-                : $"{incidents.Count} incidente(s) activo(s). Actualizado {DateTime.Now:HH:mm:ss}.";
-            var calls = await coordination.GetAsync<List<CalloutView>>("coordination/callouts?activeOnly=true", timeout.Token);
-            var modules = await coordination.GetAsync<List<ModuleLocation>>("locations/modules", timeout.Token);
-            foreach (var incident in incidents)
+            var calls = await _coordination.GetAsync<List<CalloutView>>("coordination/callouts?activeOnly=true", timeout.Token);
+            var modules = await _coordination.GetAsync<List<Univalle.Emergencias.Contracts.Locations.ModuleLocation>>("locations/modules", timeout.Token);
+            var alerts = await _coordination.GetAsync<List<InboxItem>>("notifications/mine", timeout.Token);
+            var handoffs = await _coordination.GetAsync<List<HandoffView>>("coordination/handoffs", timeout.Token);
+            var finalReports = await _coordination.GetAsync<List<IncidentFinalReportCard>>("incident-reports", timeout.Token);
+            if (_coordinatorsFor != user)
             {
-                IncidentsLayout.Children.Add(BuildIncidentCard(incident, calls, modules));
+                _coordinators = await _coordination.GetAsync<List<CoordinatorOption>>("coordination/coordinators", timeout.Token);
+                _coordinatorsFor = user;
             }
+
+            if (user != _session.CurrentUser?.UserId) return;
+            _calls = calls;
+            _modules = modules;
+            _incidents = result.Value!;
+            _alerts = alerts.Where(x => x.Type == IncidentNotificationTypes.InitialAlert).ToList();
+            _handoffs = handoffs;
+            _finalReports = finalReports;
+
+            // La alerta inicial ya está a la vista en esta pestaña: se registra como entregada.
+            foreach (var pending in _alerts.Where(x => x.DeliveryStatus == "Pending"))
+                await _coordination.ChangeAsync(HttpMethod.Patch, $"notifications/{pending.EventId}/delivered", ct: timeout.Token);
+
+            Render(force);
         }
-        catch (Exception ex) { StatusLabel.Text = ex.Message; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or OperationCanceledException)
+        {
+            StatusLabel.Text = ex is InvalidOperationException ? ex.Message : "No se pudo conectar con la API.";
+        }
         finally
         {
-
-            _loading = false;
+            _busy = false;
         }
     }
 
-    private Border BuildIncidentCard(CoordinatedIncidentView incident, List<CalloutView> calls, List<ModuleLocation> modules)
+    /// <summary>Redibuja solo si cambiaron los datos, para no perder lo que el usuario está eligiendo.</summary>
+    private void Render(bool force)
     {
-        var content = new VerticalStackLayout { Spacing = 6 };
-        content.Children.Add(new Label
+        var signature = string.Join("|", _incidents.Select(x =>
+                $"{x.IncidentId}:{x.ReportCount}:{x.CalloutAtUtc}:{x.AutoDueAtUtc}:{Unread(x) is not null}:{NewReports(x)}:{_expanded.Contains(x.IncidentId)}"))
+            + "#" + string.Join("|", _calls.Select(x => $"{x.IncidentId}:{x.ModuleId}"))
+            + "#" + string.Join("|", _modules.Select(x => $"{x.ModuleId}:{x.Name}"))
+            + "#" + string.Join("|", _handoffs.Select(x => $"{x.Id}:{x.AcceptedAtUtc}"))
+            + "#" + string.Join("|", _finalReports.Select(x => $"{x.ReportId}:{x.UpdatedAtUtc}:{x.HasManualContent}"));
+        StatusLabel.Text = _incidents.Count == 0
+            ? "No tienes incidentes activos asignados."
+            : $"{_incidents.Count} incidente(s) activo(s). Actualizado {DateTime.Now:HH:mm:ss}.";
+        if (!force && signature == _renderedSignature) return;
+        _renderedSignature = signature;
+
+        HandoffsLayout.Children.Clear();
+        var me = _session.CurrentUser?.UserId;
+        var incoming = _handoffs.Where(x => x.ToUserId == me && x.AcceptedAtUtc is null).ToList();
+        if (incoming.Count > 0)
         {
-            Text = $"{TypeName(incident.Type)} · {incident.ModuleName}, {incident.FloorName}",
+            HandoffsLayout.Children.Add(new Label { Text = "Relevos por aceptar", FontAttributes = FontAttributes.Bold, FontSize = 17 });
+            foreach (var handoff in incoming) HandoffsLayout.Children.Add(BuildIncomingHandoff(handoff));
+        }
+
+        IncidentsLayout.Children.Clear();
+        foreach (var incident in _incidents) IncidentsLayout.Children.Add(BuildCard(incident));
+        FinalReportsLayout.Children.Clear();
+        if (_finalReports.Count == 0) FinalReportsLayout.Children.Add(new Label { Text = "Los informes aparecen cuando termina el buzón de sugerencias del incidente." });
+        foreach (var report in _finalReports) FinalReportsLayout.Children.Add(BuildFinalReportCard(report));
+    }
+
+    private Border BuildFinalReportCard(IncidentFinalReportCard card)
+    {
+        var body = new VerticalStackLayout { Spacing = 7 };
+        body.Add(new Label { Text = $"Informe · {card.IncidentOpenedAtUtc.ToOffset(Bolivia):dd/MM/yyyy HH:mm} · {card.ModuleName}, {card.FloorName}", FontAttributes = FontAttributes.Bold, FontSize = 16 });
+        body.Add(new Label { Text = card.HasManualContent ? "Borrador con contenido guardado" : "Borrador listo para completar" });
+        var edit = new Button { Text = "Modificar" };
+        edit.Clicked += async (_, _) => await EditFinalReportAsync(edit, card);
+        var download = new Button { Text = "Descargar PDF" };
+        download.Clicked += async (_, _) => await DownloadFinalReportAsync(download, card);
+        body.Add(edit); body.Add(download);
+        return new Border { Padding = 14, Content = body };
+    }
+
+    private async Task EditFinalReportAsync(Button button, IncidentFinalReportCard card)
+    {
+        button.IsEnabled = false;
+        try
+        {
+            var report = await _coordination.GetAsync<IncidentFinalReportView>($"incident-reports/{card.ReportId}");
+            var description = new Editor { Placeholder = "Descripción", Text = report.Description, AutoSize = EditorAutoSizeOption.TextChanges, HeightRequest = 80, MaxLength = IncidentFinalReportRules.ManualFieldMaxLength };
+            var consequences = new Editor { Placeholder = "Consecuencias", Text = report.Consequences, AutoSize = EditorAutoSizeOption.TextChanges, HeightRequest = 80, MaxLength = IncidentFinalReportRules.ManualFieldMaxLength };
+            var cause = new Editor { Placeholder = "Causa", Text = report.Cause, AutoSize = EditorAutoSizeOption.TextChanges, HeightRequest = 80, MaxLength = IncidentFinalReportRules.ManualFieldMaxLength };
+            var actions = new Editor { Placeholder = "Acciones tomadas", Text = report.ActionsTaken, AutoSize = EditorAutoSizeOption.TextChanges, HeightRequest = 80, MaxLength = IncidentFinalReportRules.ManualFieldMaxLength };
+            var fields = new VerticalStackLayout { Spacing = 7 };
+            fields.Add(new Label { Text = $"Datos vinculados: {report.InstitutionalContext} · {report.IncidentType} · {report.ModuleName} · {report.FloorName} · Informó: {report.ReportedByUsername ?? "Usuario histórico"} · {report.IncidentOpenedAtUtc.ToOffset(Bolivia):dd/MM/yyyy HH:mm}", FontSize = 13 });
+            foreach (var person in report.InvolvedPersons) fields.Add(new Label { Text = $"{person.PatientName} · {person.Age} años · {person.DamageLevel} · {person.Injury} · Atención {person.CareType}", FontSize = 13 });
+            fields.Add(description); fields.Add(consequences); fields.Add(cause); fields.Add(actions);
+            var save = new Button { Text = "Guardar campos manuales" };
+            var cancel = new Button { Text = "Cancelar" };
+            var modal = new ContentPage { Title = "Informe de incidente", Content = new ScrollView { Content = new VerticalStackLayout { Padding = 20, Spacing = 10, Children = { fields } } } };
+            fields.Add(save); fields.Add(cancel);
+            save.Clicked += async (_, _) =>
+            {
+                save.IsEnabled = false;
+                try
+                {
+                    await _coordination.ChangeAsync(HttpMethod.Put, $"incident-reports/{card.ReportId}",
+                        new UpdateIncidentFinalReportRequest(description.Text, consequences.Text, cause.Text, actions.Text));
+                    await Navigation.PopModalAsync();
+                    await LoadAsync(force: true);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException) { MessageLabel.Text = ex.Message; save.IsEnabled = true; }
+            };
+            cancel.Clicked += async (_, _) => await Navigation.PopModalAsync();
+            await Navigation.PushModalAsync(modal);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException) { MessageLabel.Text = ex.Message; }
+        finally { button.IsEnabled = true; }
+    }
+
+    private async Task DownloadFinalReportAsync(Button button, IncidentFinalReportCard card)
+    {
+        button.IsEnabled = false;
+        try
+        {
+            var report = await _coordination.GetAsync<IncidentFinalReportView>($"incident-reports/{card.ReportId}");
+            var lines = new List<string> { "INFORME DE INCIDENTE — UNIVALLE", report.InstitutionalContext,
+                $"Informe: {report.ReportId}", $"Incidente: {report.IncidentType} · {report.ModuleName} · {report.FloorName}",
+                $"Fecha del incidente: {report.IncidentOpenedAtUtc.ToOffset(Bolivia):dd/MM/yyyy HH:mm}",
+                $"Fecha del informe: {report.GeneratedAtUtc.ToOffset(Bolivia):dd/MM/yyyy HH:mm}", $"Reportado por: {report.ReportedByUsername ?? "Usuario histórico"}", "Personas involucradas:" };
+            lines.AddRange(report.InvolvedPersons.Select(x => $"{x.PatientName} · {x.Age} años · {x.DamageLevel} · {x.Injury} · Atención {x.CareType}"));
+            lines.AddRange(["Descripción:", report.Description ?? "", "Consecuencias:", report.Consequences ?? "", "Causa:", report.Cause ?? "", "Acciones tomadas:", report.ActionsTaken ?? ""]);
+            await PrintablePdf.ShareAsync("Informe_incidente", lines);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException) { MessageLabel.Text = ex.Message; }
+        finally { button.IsEnabled = true; }
+    }
+
+    private Border BuildIncomingHandoff(HandoffView handoff)
+    {
+        var accept = new Button { Text = "Aceptar relevo" };
+        accept.Clicked += async (_, _) => await ActAsync(accept,
+            () => _coordination.ChangeAsync(HttpMethod.Post, $"coordination/handoffs/{handoff.Id}/accept"),
+            "Relevo aceptado: el incidente ya está a tu cargo.",
+            "No se pudo aceptar: el relevo ya no está vigente o el caso cambió.");
+        return new Border
+        {
+            Padding = 12,
+            Content = new VerticalStackLayout
+            {
+                Spacing = 6,
+                Children =
+                {
+                    new Label { Text = $"{CoordinatorName(handoff.FromUserId)} te propone un incidente · {handoff.ProposedAtUtc.ToOffset(Bolivia):dd/MM HH:mm}" },
+                    accept
+                }
+            }
+        };
+    }
+
+    private Border BuildCard(CoordinatedIncidentView incident)
+    {
+        var expanded = _expanded.Contains(incident.IncidentId);
+        var unread = Unread(incident);
+        var newReports = NewReports(incident);
+
+        // Cabecera: datos de la alerta inicial y contador de aportes nuevos (como una notificación).
+        var header = new Grid { ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) }, ColumnSpacing = 8 };
+        var initial = incident.Reports.FirstOrDefault(x => x.IsInitial) ?? incident.Reports.FirstOrDefault();
+        var headerText = new VerticalStackLayout { Spacing = 2 };
+        headerText.Children.Add(new Label
+        {
+            Text = $"{(expanded ? "▾" : "▸")} {TypeName(incident.Type)} · {incident.ModuleName}, {incident.FloorName}",
             FontAttributes = FontAttributes.Bold,
             FontSize = 17
         });
-        content.Children.Add(new Label
+        headerText.Children.Add(new Label
         {
-            Text = $"Abierto {incident.OpenedAtUtc.ToLocalTime():dd/MM HH:mm:ss} · {incident.ReportCount} aporte(s)"
+            Text = $"Alerta inicial {incident.OpenedAtUtc.ToOffset(Bolivia):dd/MM HH:mm:ss}"
+                + (initial is null ? string.Empty : $" · {SeverityName(initial.PreliminarySeverity)}")
+                + $" · {incident.ReportCount} aporte(s)",
+            FontSize = 13
         });
-
-        foreach (var report in incident.Reports.OrderBy(report => report.ReportedAtUtc))
+        if (unread is not null)
         {
-            var line = $"{report.ReportedAtUtc.ToLocalTime():HH:mm:ss} · {SeverityName(report.PreliminarySeverity)}"
-                + (report.IsInitial ? " · reporte inicial" : string.Empty)
-                + $" · informante {report.ReporterUserId.ToString()[..8]}";
-            if (!string.IsNullOrWhiteSpace(report.Details))
+            headerText.Children.Add(new Label { Text = "Alerta nueva", TextColor = Color.FromArgb("#C62828"), FontAttributes = FontAttributes.Bold, FontSize = 13 });
+        }
+        header.Add(headerText, 0, 0);
+        if (newReports > 0 && !expanded)
+        {
+            header.Add(new Border
             {
-                line += $"\n“{report.Details}”";
-            }
-
-            content.Children.Add(new Label { Text = line, FontSize = 13, Margin = new Thickness(8, 0, 0, 0) });
+                BackgroundColor = Color.FromArgb("#25D366"),
+                StrokeThickness = 0,
+                StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = 12 },
+                Padding = new Thickness(8, 2),
+                VerticalOptions = LayoutOptions.Start,
+                Content = new Label { Text = newReports > 99 ? "99+" : newReports.ToString(), TextColor = Colors.White, FontAttributes = FontAttributes.Bold }
+            }.WithDescription($"{newReports} aportes nuevos"), 1, 0);
         }
+        var tap = new TapGestureRecognizer();
+        tap.Tapped += async (_, _) => await ToggleAsync(incident);
+        header.GestureRecognizers.Add(tap);
 
-        var targets = calls.Where(x => x.IncidentId == incident.IncidentId).ToDictionary(x => x.ModuleId);
-        void Action(string label, string route, bool enabled)
+        var content = new VerticalStackLayout { Spacing = 8 };
+        content.Children.Add(header);
+        content.Children.Add(new Label { Text = CalloutStatus(incident), FontSize = 13 });
+
+        // RF09: convocatoria asociada a este caso; queda deshabilitada una vez registrada.
+        var callout = new Button
         {
-            var button = new Button { Text = label, IsEnabled = enabled };
-            button.Clicked += async (_, _) => {
-                button.IsEnabled = false;
-                try { await coordination.ChangeAsync(HttpMethod.Post, route); await LoadAsync(); }
-                catch (Exception ex) { StatusLabel.Text = ex.Message; button.IsEnabled = true; }
-            };
-            content.Add(button);
+            Text = incident.CalloutAtUtc is null ? "Convocar a la brigada" : "Convocatoria registrada ✓",
+            IsEnabled = incident.CalloutAtUtc is null
+        };
+        callout.Clicked += async (_, _) => await ActAsync(callout,
+            () => _coordination.ChangeAsync(HttpMethod.Post, $"coordination/{incident.IncidentId}/manual"),
+            "Convocatoria registrada.",
+            "No se pudo registrar: ya existe una convocatoria o el módulo no tiene un líder de brigada asignado.");
+        content.Children.Add(callout);
+        if (expanded && incident.CalloutAtUtc.HasValue)
+        {
+            foreach (var module in _modules.Where(x => x.ModuleId != incident.ModuleId))
+            {
+                var sent = _calls.Any(x => x.IncidentId == incident.IncidentId && x.ModuleId == module.ModuleId);
+                var extend = new Button { Text = (sent ? "Convocada · " : "Ampliar a ") + module.Name, IsEnabled = !sent };
+                extend.Clicked += async (_, _) => await ActAsync(extend,
+                    () => _coordination.ChangeAsync(HttpMethod.Post, $"coordination/{incident.IncidentId}/modules/{module.ModuleId}"),
+                    "Ampliación registrada.", "No se pudo convocar al módulo.");
+                content.Add(extend);
+            }
         }
-        var registered = targets.TryGetValue(incident.ModuleId, out var initial);
-        Action(registered ? $"Convocatoria {initial!.Channel} registrada" : "Convocar a la brigada",
-            $"coordination/{incident.IncidentId}/manual", !registered);
-        if (registered)
-            foreach (var module in modules.Where(x => x.ModuleId != incident.ModuleId))
-                Action((targets.ContainsKey(module.ModuleId) ? "Convocada · " : "Ampliar a ") + module.Name,
-                    $"coordination/{incident.IncidentId}/modules/{module.ModuleId}", !targets.ContainsKey(module.ModuleId));
+
+        if (expanded)
+        {
+            content.Children.Add(new Label { Text = "Aportes", FontAttributes = FontAttributes.Bold, Margin = new Thickness(0, 6, 0, 0) });
+            foreach (var report in incident.Reports.OrderBy(x => x.ReportedAtUtc))
+                content.Children.Add(BuildReport(report));
+            content.Children.Add(BuildHandoffSection(incident));
+        }
+
         return new Border { Padding = 14, Content = content };
+    }
+
+    private static View BuildReport(IncidentReportView report)
+    {
+        var who = report.ReporterUsername ?? "Usuario histórico";
+        var line = $"{report.ReportedAtUtc.ToOffset(Bolivia):HH:mm:ss} · {SeverityName(report.PreliminarySeverity)}"
+            + (report.IsInitial ? " · reporte inicial" : string.Empty)
+            + $"\n{who}";
+        if (!string.IsNullOrWhiteSpace(report.Details)) line += $"\n“{report.Details}”";
+        return new Label { Text = line, FontSize = 13, Margin = new Thickness(8, 0, 0, 0) };
+    }
+
+    private View BuildHandoffSection(CoordinatedIncidentView incident)
+    {
+        var section = new VerticalStackLayout { Spacing = 6, Margin = new Thickness(0, 8, 0, 0) };
+        section.Children.Add(new Label { Text = "Relevo", FontAttributes = FontAttributes.Bold });
+        var pending = _handoffs.FirstOrDefault(x => x.IncidentId == incident.IncidentId && x.AcceptedAtUtc is null);
+        if (pending is not null)
+        {
+            section.Children.Add(new Label { Text = $"Relevo pendiente: esperando que {CoordinatorName(pending.ToUserId)} lo acepte." });
+            return section;
+        }
+
+        var picker = new Picker
+        {
+            Title = "Encargado que recibirá el relevo",
+            ItemsSource = _coordinators,
+            ItemDisplayBinding = new Binding(nameof(CoordinatorOption.FullName))
+        };
+        if (_selectedRecipient.TryGetValue(incident.IncidentId, out var chosen))
+            picker.SelectedIndex = _coordinators.FindIndex(x => x.UserId == chosen.UserId);
+        picker.SelectedIndexChanged += (_, _) =>
+        {
+            if (picker.SelectedItem is CoordinatorOption option) _selectedRecipient[incident.IncidentId] = option;
+        };
+        var propose = new Button { Text = "Proponer relevo" };
+        propose.Clicked += async (_, _) =>
+        {
+            if (picker.SelectedItem is not CoordinatorOption target)
+            {
+                MessageLabel.Text = "Elige al encargado que recibirá el relevo.";
+                return;
+            }
+            await ActAsync(propose,
+                () => _coordination.ChangeAsync(HttpMethod.Post, $"coordination/{incident.IncidentId}/handoffs", new CoordinationRecipient(target.UserId)),
+                $"Relevo propuesto a {target.FullName}.",
+                "No se pudo proponer: ya hay un relevo pendiente o el caso cambió.");
+        };
+        section.Children.Add(picker);
+        section.Children.Add(propose);
+        return section;
+    }
+
+    private async Task ToggleAsync(CoordinatedIncidentView incident)
+    {
+        if (!_expanded.Remove(incident.IncidentId))
+        {
+            _expanded.Add(incident.IncidentId);
+            // Abrir la tarjeta es ver los aportes: el contador desaparece y la alerta inicial queda leída.
+            Preferences.Default.Set(SeenKey(incident.IncidentId), incident.ReportCount);
+            if (Unread(incident) is { } alert)
+            {
+                // La tarjeta se abre al instante; la lectura se registra en la API después.
+                _alerts = _alerts.Select(x => x.EventId == alert.EventId ? x with { ReadAtUtc = DateTimeOffset.UtcNow } : x).ToList();
+                Render(force: true);
+                try { await _coordination.ChangeAsync(HttpMethod.Patch, $"notifications/{alert.EventId}/read"); }
+                catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException) { MessageLabel.Text = ex.Message; }
+                return;
+            }
+        }
+        Render(force: true);
+    }
+
+    private async Task ActAsync(Button button, Func<Task> action, string success, string conflict)
+    {
+        button.IsEnabled = false;
+        MessageLabel.Text = string.Empty;
+        try
+        {
+            await action();
+            MessageLabel.Text = success;
+            await LoadAsync(force: true);
+        }
+        catch (InvalidOperationException ex)
+        {
+            MessageLabel.Text = ex.Message.StartsWith("Hay un registro previo", StringComparison.Ordinal) ? conflict : ex.Message;
+            button.IsEnabled = true;
+        }
+        catch (HttpRequestException)
+        {
+            MessageLabel.Text = "No se pudo conectar con la API.";
+            button.IsEnabled = true;
+        }
+    }
+
+    private InboxItem? Unread(CoordinatedIncidentView incident) =>
+        _alerts.FirstOrDefault(x => x.IncidentId == incident.IncidentId && x.ReadAtUtc is null);
+
+    private int NewReports(CoordinatedIncidentView incident) =>
+        Math.Max(0, incident.ReportCount - Preferences.Default.Get(SeenKey(incident.IncidentId), 0));
+
+    private string SeenKey(Guid incidentId) => $"incident-seen:{_session.CurrentUser?.UserId}:{incidentId}";
+
+    private string CoordinatorName(Guid userId) =>
+        _coordinators.FirstOrDefault(x => x.UserId == userId)?.FullName ?? "Otro encargado";
+
+    private static string CalloutStatus(CoordinatedIncidentView incident)
+    {
+        if (incident.CalloutAtUtc is { } at)
+            return $"Convocatoria {(incident.CalloutChannel == "AUTO" ? "AUTO" : "manual")} al líder registrada a las {at.ToOffset(Bolivia):HH:mm:ss}.";
+        if (incident.AutoDueAtUtc is { } due)
+            return $"AUTO activo: si no registras la convocatoria, se avisará al líder a las {due.ToOffset(Bolivia):HH:mm:ss}.";
+        return "Sin convocatoria registrada.";
     }
 
     private static string TypeName(IncidentType type) => type switch
@@ -147,4 +502,13 @@ public partial class CoordinatedIncidentsPage : ContentPage
         PreliminarySeverity.MuyGrave => "Muy grave",
         _ => severity.ToString()
     };
+}
+
+internal static class SemanticExtensions
+{
+    public static T WithDescription<T>(this T view, string description) where T : VisualElement
+    {
+        SemanticProperties.SetDescription(view, description);
+        return view;
+    }
 }

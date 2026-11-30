@@ -62,6 +62,12 @@ public static class DianaModel
             e.ToTable("InjuryRecords"); e.HasKey(x => x.InjuryRecordId);
             e.Property(x => x.InjuryRecordId).ValueGeneratedNever();
             e.HasIndex(x => x.IncidentId);
+            e.Property(x => x.PatientName).HasMaxLength(150).IsRequired();
+            e.Property(x => x.Career).HasMaxLength(150).IsRequired();
+            e.Property(x => x.Injury).HasMaxLength(200).IsRequired();
+            e.Property(x => x.InjuryDescription).HasMaxLength(1500).IsRequired();
+            e.Property(x => x.DamageLevel).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.CareType).HasConversion<string>().HasMaxLength(20);
             // La entidad es la de AL-01: no se duplica el catálogo de incidentes.
             e.HasOne<Univalle.Emergencias.Api.Incidents.Incident>().WithMany()
                 .HasForeignKey(x => x.IncidentId).OnDelete(DeleteBehavior.Restrict);

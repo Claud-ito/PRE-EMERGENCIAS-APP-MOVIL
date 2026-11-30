@@ -65,7 +65,7 @@ public sealed class BrigadesController(AppDbContext db, IAuditTrail audit, IServ
         var ids = members.Select(m => m.UserId).ToArray();
         if (ids.Distinct().Count() != ids.Length || members.Any(m => !Specialties.Contains(m.Specialty)))
             return BadRequest();
-        var users = await Db.Users.Where(x => ids.Contains(x.UserId) && x.IsActive &&
+        var users = await Db.Users.Where(x => ids.Contains(x.UserId) && x.DeletedAtUtc == null &&
             (x.Role == UserRole.Brigadista || x.Role == UserRole.LiderBrigada)).CountAsync(ct);
         if (users != ids.Length) return BadRequest();
         var now = clock.UtcNow;

@@ -59,7 +59,7 @@ public sealed class SuggestionService(
             .Where(x => x.IncidentId == incident.IncidentId)
             .Select(x => new SuggestionView(
                 x.SuggestionId, x.IncidentId, x.AuthorUserId,
-                x.Author.FullName, x.Text, x.CreatedAtUtc))
+                x.Author.Username, x.Text, x.CreatedAtUtc))
             .ToListAsync(cancellationToken);
         suggestions = suggestions.OrderBy(x => x.CreatedAtUtc)
             .ThenBy(x => x.SuggestionId).ToList();
@@ -79,7 +79,7 @@ public sealed class SuggestionService(
         if (!SuggestionWindow.CanWrite(incident.ClosedAtUtc!.Value, now))
             return new(null, SuggestionErrorCodes.WindowClosed);
         var author = await db.Users.AsNoTracking().SingleOrDefaultAsync(
-            x => x.UserId == authorUserId && x.IsActive, cancellationToken);
+            x => x.UserId == authorUserId && x.DeletedAtUtc == null, cancellationToken);
         if (author is null) return new(null, ApiErrorCodes.Unauthenticated);
 
         // La hora se vuelve a leer justo antes de persistir para respetar el límite exacto.
@@ -101,6 +101,6 @@ public sealed class SuggestionService(
             cancellationToken);
         return new(new SuggestionView(
             suggestion.SuggestionId, incident.IncidentId, authorUserId,
-            author.FullName, text, now), null);
+            author.Username, text, now), null);
     }
 }

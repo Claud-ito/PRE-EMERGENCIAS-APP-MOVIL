@@ -1,0 +1,106 @@
+using Univalle.Emergencias.Contracts.Common;
+using Univalle.Emergencias.Contracts.Incidents;
+
+namespace Univalle.Emergencias.Contracts.Medical;
+
+public static class InjuryRecordRoutes
+{
+    /// <summary>Fichas completas del incidente: solo el médico.</summary>
+    public static string ForIncident(Guid incidentId) =>
+        $"{ApiRoutes.ApiV1}/incidents/{incidentId}/injury-records";
+
+    public static string Record(Guid incidentId, Guid recordId) =>
+        $"{ForIncident(incidentId)}/{recordId}";
+
+    /// <summary>Datos para el PDF imprimible, filtrados según el rol que lo pide.</summary>
+    public static string Document(Guid incidentId, Guid recordId) =>
+        $"{Record(incidentId, recordId)}/document";
+
+    /// <summary>Cinco campos autorizados para SySO/Mantenimiento.</summary>
+    public static string Summaries(Guid incidentId) =>
+        $"{ApiRoutes.ApiV1}/incidents/{incidentId}/injury-summaries";
+}
+
+public static class InjuryRecordLimits
+{
+    public const string NotApplicableCareer = "No aplica";
+    public const int NameMaxLength = 150;
+    public const int CareerMaxLength = 150;
+    public const int InjuryMaxLength = 200;
+    public const int DescriptionMaxLength = 1500;
+    public const int MinAge = 0;
+    public const int MaxAge = 120;
+}
+
+public enum InjuryDamageLevel
+{
+    Leve,
+    MedioGrave,
+    Grave
+}
+
+public enum InjuryCareType
+{
+    Externa,
+    Interna
+}
+
+/// <summary>Campos de la ficha de accidentado (RF10). Carrera admite «No aplica».</summary>
+public sealed record InjuryRecordInput(
+    string? PatientName,
+    string? Career,
+    int? Age,
+    InjuryDamageLevel? DamageLevel,
+    string? Injury,
+    string? InjuryDescription,
+    InjuryCareType? CareType);
+
+/// <summary>Ficha completa: solo la consulta el médico.</summary>
+public sealed record InjuryRecordView(
+    Guid InjuryRecordId,
+    Guid IncidentId,
+    string PatientName,
+    string Career,
+    int Age,
+    InjuryDamageLevel DamageLevel,
+    string Injury,
+    string InjuryDescription,
+    InjuryCareType CareType,
+    Guid PhysicianUserId,
+    string? PhysicianUsername,
+    DateTimeOffset CreatedAtUtc,
+    DateTimeOffset? UpdatedAtUtc,
+    string? UpdatedByUsername);
+
+/// <summary>Vista para SySO/Mantenimiento: no incluye Carrera ni Descripción de lesión.</summary>
+public sealed record InjuryRecordSummaryView(
+    Guid InjuryRecordId,
+    string PatientName,
+    int Age,
+    InjuryDamageLevel DamageLevel,
+    string Injury,
+    InjuryCareType CareType);
+
+/// <summary>
+/// Datos para la ficha imprimible en PDF. Para SySO/Mantenimiento, <see cref="Career"/> e
+/// <see cref="InjuryDescription"/> llegan nulos y <see cref="IsRestrictedView"/> es true.
+/// </summary>
+public sealed record InjuryRecordDocument(
+    Guid InjuryRecordId,
+    Guid IncidentId,
+    IncidentType IncidentType,
+    string ModuleName,
+    string FloorName,
+    DateTimeOffset IncidentOpenedAtUtc,
+    string PatientName,
+    string? Career,
+    int Age,
+    InjuryDamageLevel DamageLevel,
+    string Injury,
+    string? InjuryDescription,
+    InjuryCareType CareType,
+    string? PhysicianUsername,
+    DateTimeOffset CreatedAtUtc,
+    DateTimeOffset? UpdatedAtUtc,
+    DateTimeOffset GeneratedAtUtc,
+    bool IsRestrictedView);

@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Univalle.Emergencias.Api.Data;
 using Univalle.Emergencias.Api.Incidents;
+using Univalle.Emergencias.Contracts.Audit;
 using Univalle.Emergencias.Contracts.Brigades;
 using Univalle.Emergencias.Contracts.Common;
 using Univalle.Emergencias.Contracts.Incidents;
@@ -9,7 +10,7 @@ using Univalle.Emergencias.Contracts.Notifications;
 namespace Univalle.Emergencias.Api.Coordination;
 
 public sealed class CalloutService(AppDbContext db, IBrigadeLeaderLookup leaders,
-    INotificationSender notifications, IServerClock clock, IConfiguration? configuration = null)
+    INotificationSender notifications, IServerClock clock, IAuditTrail audit, IConfiguration? configuration = null)
 {
     public async Task<bool> RegisterAsync(Guid incidentId, Guid? manualActor, CancellationToken ct, Guid? requestedModule = null)
     {
@@ -57,6 +58,11 @@ public sealed class CalloutService(AppDbContext db, IBrigadeLeaderLookup leaders
         await db.SaveChangesAsync(ct);
         await notifications.RegisterAndSendAsync(new NotificationRequest(
                 Guid.NewGuid(), incidentId, manualActor.HasValue ? "incident.manual" : "incident.auto", leader.UserId), ct);
+        await audit.RecordAsync(new AuditWriteRequest(
+            manualActor, manualActor.HasValue ? AuditActorKind.User : AuditActorKind.System,
+            manualActor.HasValue ? "incident.callout.manual" : "incident.callout.auto",
+            "Callout", incidentId, incidentId,
+            System.Text.Json.JsonSerializer.Serialize(new { ModuleId = module, leader.BrigadeId, RecipientUserId = leader.UserId })), ct);
         await transaction.CommitAsync(ct);
         return true;
     }

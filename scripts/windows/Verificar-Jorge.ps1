@@ -10,7 +10,7 @@ $dbName = 'JorgeFlowTest_' + [guid]::NewGuid().ToString('N')
 $server = '(localdb)\MSSQLLocalDB'
 $baseUrl = "http://127.0.0.1:$Port"
 $env:ASPNETCORE_ENVIRONMENT = 'Development'
-$env:Identity__InstitutionalEmailDomains__0 = 'example.test'
+$env:Registration__InstitutionalEmailDomains__0 = 'example.test'
 $env:ConnectionStrings__DefaultConnection = "Server=$server;Database=$dbName;Integrated Security=true;TrustServerCertificate=true"
 $env:ASPNETCORE_URLS = $baseUrl
 $env:Logging__LogLevel__Default = 'Warning'
@@ -47,7 +47,7 @@ function Expect-Denied($method, $route, $token, $status) {
     throw "La ruta $route debía responder con $status."
 }
 function Login($name) {
-    Request Post 'auth/login' $null @{username=$name; password=$env:DevelopmentAccounts__Password}
+    Request Post 'auth/login' $null @{email=($name.Replace('.prueba', '@example.test')); password=$env:DevelopmentAccounts__Password}
 }
 try {
     if ([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners().Port -contains $Port) {
@@ -69,10 +69,8 @@ try {
     Expect-Denied Get 'notifications/mine' $null 401
     Expect-Denied Get 'notifications/mine' $witness.accessToken 403
     # La confirmación es una precondición de identidad simulada solo en esta BD desechable.
+    Expect-Denied Get 'structure/mine' $witness.accessToken 403
     $null = Request Put 'structure/authorizations/JO-TEST' $staffToken @{email='lider@example.test'}
-    Expect-Denied Get 'structure/mine' $leadToken 403
-    sqlcmd -S $server -E -d $dbName -b -Q "UPDATE Users SET ConfirmedNormalizedEmail=NormalizedEmail WHERE Username='lider.prueba'"
-    if ($LASTEXITCODE) { throw 'Falló la preparación de la cuenta de ensayo.' }
     $null = Request Post 'structure/mine' $leadToken @{moduleName='Ensayo JO';brigadeName='Brigada de ensayo';floors=@('Planta de ensayo')}
     $structure = Request Get 'structure/mine' $leadToken $null
     $module = $structure.module

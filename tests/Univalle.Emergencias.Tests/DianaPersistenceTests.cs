@@ -5,6 +5,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Univalle.Emergencias.Api.Data;
 using Univalle.Emergencias.Api.Diana;
+using Univalle.Emergencias.Api.Medical;
+using Univalle.Emergencias.Contracts.Medical;
 using Univalle.Emergencias.Api.Services;
 using Univalle.Emergencias.Contracts.Common;
 using Univalle.Emergencias.Contracts.Diana;
@@ -37,6 +39,21 @@ public sealed class DianaPersistenceTests
         Assert.NotNull(await catalog.GetFloorAsync(floor.FloorId));
     }
     [Fact]
+    public async Task InactiveLegacyLocationsRemainHistoricalAndCannotBeReopened() {
+        await using var connection = new SqliteConnection("Data Source=:memory:"); await connection.OpenAsync();
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var module = new LocationModule { ModuleId = Guid.NewGuid(), Code = "M1", Name = "Módulo 1", IsActive = false };
+        var floor = new LocationFloor { FloorId = Guid.NewGuid(), ModuleId = module.ModuleId, Name = "Piso 1", IsActive = false };
+        db.AddRange(module, floor); await db.SaveChangesAsync();
+        var controller = new LocationsController(db, new EfAuditTrail(db, new Clock())); Attach(controller);
+        var catalog = new LocationCatalog(db);
+        Assert.False(await catalog.IsActiveFloorInModuleAsync(module.ModuleId, floor.FloorId));
+        Assert.NotNull(await catalog.GetFloorAsync(floor.FloorId));
+        Assert.DoesNotContain(typeof(LocationsController).GetMethods(), x => x.Name.StartsWith("Reactivate"));
+        Assert.Empty(await db.AuditEntries.ToListAsync());
+    }
+    [Fact]
     public async Task ContactSoftDeleteRetainsIdAndDataForHistoricalReferences() {
         await using var connection = new SqliteConnection("Data Source=:memory:"); await connection.OpenAsync();
         await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options);
@@ -63,8 +80,8 @@ public sealed class DianaPersistenceTests
         var controller = new InjuryRecordsController(db, new EfAuditTrail(db, clock), clock);
         Attach(controller, new ServiceCollection().AddSingleton<IIncidentReader>(incidents).BuildServiceProvider());
         Assert.Equal(0, await db.Set<InjuryRecord>().CountAsync());
-        Assert.IsType<OkObjectResult>(await controller.Create(incidents.Id, new(true), default));
-        Assert.IsType<OkObjectResult>(await controller.Create(incidents.Id, new(true), default));
+        Assert.IsType<CreatedAtActionResult>(await controller.Create(incidents.Id, MedicalSamples.Input(), default));
+        Assert.IsType<CreatedAtActionResult>(await controller.Create(incidents.Id, MedicalSamples.Input(), default));
         Assert.Equal(2, await db.Set<InjuryRecord>().CountAsync());
         Assert.Equal(2, await db.AuditEntries.CountAsync());
         Assert.All(await db.Set<InjuryRecord>().ToListAsync(), x => Assert.Equal(clock.UtcNow, x.CreatedAtUtc));

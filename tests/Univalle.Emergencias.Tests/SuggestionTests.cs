@@ -99,13 +99,19 @@ public sealed class SuggestionTests
         var thread = await service.ReadAsync(incident, CancellationToken.None);
         Assert.False(thread.CanWrite);
         Assert.Equal(closed.AddHours(6), thread.WriteUntilUtc);
-        Assert.Equal("Persona de prueba", Assert.Single(thread.Suggestions).AuthorName);
+        // V5: la identidad visible es el nombre de usuario.
+        Assert.Equal("testigo", Assert.Single(thread.Suggestions).AuthorName);
         Assert.Single(await db.IncidentSuggestions.ToListAsync());
         Assert.Single(await db.AuditEntries.Where(x => x.Action == "suggestion.create").ToListAsync());
 
+        // V5: marcar la cuenta Inactiva no quita el acceso; una cuenta eliminada ya no escribe.
         author.IsActive = false;
         await db.SaveChangesAsync();
         provider.Set(closed.AddHours(1));
+        Assert.Null((await service.WriteAsync(
+            incident, authorId, "Sigue participando", CancellationToken.None)).ErrorCode);
+        author.DeletedAtUtc = closed.AddHours(1);
+        await db.SaveChangesAsync();
         Assert.Equal("unauthenticated", (await service.WriteAsync(
             incident, authorId, "No debe entrar", CancellationToken.None)).ErrorCode);
     }

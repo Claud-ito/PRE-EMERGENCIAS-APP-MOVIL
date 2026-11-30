@@ -31,7 +31,7 @@ public sealed class DianaBrigadeTests
     {
         var clock = new BrigadeClock();
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?> {
-            ["Identity:InstitutionalEmailDomains:0"] = "campus.test",
+            ["Registration:InstitutionalEmailDomains:0"] = "campus.test",
             ["Diana:BrigadeSpecialties:0"] = "Evacuación", ["Diana:BrigadeSpecialties:1"] = "Fuegos",
             ["Diana:BrigadeSpecialties:2"] = "Primeros auxilios"
         }).Build();
@@ -53,7 +53,7 @@ public sealed class DianaBrigadeTests
         Actor(new(first.UserId,true,first.Role,RolePermissions.For(first.Role)));
         var input = new StructureInput("Módulo A", "Brigada A", ["PB", "P1"]);
         Assert.Equal(403, Assert.IsType<StatusCodeResult>(await structure.Initialize(input, default)).StatusCode);
-        first.ConfirmedNormalizedEmail = first.NormalizedEmail; await db.SaveChangesAsync();
+        first.EmailVerifiedAtUtc = clock.UtcNow; await db.SaveChangesAsync();
         Assert.IsType<NoContentResult>(await structure.Initialize(input, default));
         Assert.IsType<ConflictResult>(await structure.Initialize(input, default));
         var brigade = await db.Set<Brigade>().SingleAsync();
@@ -67,9 +67,9 @@ public sealed class DianaBrigadeTests
         controller.HttpContext.Items[DianaAccessAttribute.ActorKey] = admin;
         Assert.IsType<BadRequestResult>(await controller.Members(brigade.BrigadeId, [new(member.UserId,"Inválida")],default));
         Assert.IsType<BadRequestResult>(await controller.Members(brigade.BrigadeId, [null!], default));
-        member.IsActive = false; await db.SaveChangesAsync();
+        member.DeletedAtUtc = clock.UtcNow; await db.SaveChangesAsync();
         Assert.IsType<BadRequestResult>(await controller.Members(brigade.BrigadeId, [new(member.UserId,"Evacuación")], default));
-        member.IsActive = true; await db.SaveChangesAsync();
+        member.DeletedAtUtc = null; await db.SaveChangesAsync();
         Assert.IsType<NoContentResult>(await controller.Members(brigade.BrigadeId, [new(member.UserId,"Evacuación")],default));
         var status = Assert.IsType<ModuleBrigadeStatus>(Assert.IsType<OkObjectResult>(
             await controller.ModuleLeader(brigade.ModuleId, default)).Value);
@@ -85,7 +85,7 @@ public sealed class DianaBrigadeTests
         Assert.Null(await lookup.GetCurrentLeaderAsync(brigade.ModuleId, clock.Now));
         Actor(new(first.UserId,true,first.Role,RolePermissions.For(first.Role)));
         Assert.Equal(403, Assert.IsType<StatusCodeResult>(await structure.Mine(default)).StatusCode);
-        next.ConfirmedNormalizedEmail = next.NormalizedEmail;
+        next.EmailVerifiedAtUtc = clock.UtcNow;
         db.Remove(first); await db.SaveChangesAsync();
         await new ConfirmedBrigadeLeader(db, clock).RecordAsync(next.UserId, default);
         await new ConfirmedBrigadeLeader(db, clock).RecordAsync(next.UserId, default);
@@ -126,7 +126,7 @@ public sealed class DianaBrigadeSqlServerTests : IAsyncLifetime
     public async Task MigrationRejectsSharedBrigadeAndPreservesResolvedHistory()
     {
         await using var db = new AppDbContext(options!);
-        const string previous = "20261122155340_Jo03CoordinationAndDelivery";
+        const string previous = "20261122191445_DianaTestClinicalDraft";
         await db.Database.MigrateAsync(previous);
         var moduleA = Guid.NewGuid();
         var moduleB = Guid.NewGuid();
