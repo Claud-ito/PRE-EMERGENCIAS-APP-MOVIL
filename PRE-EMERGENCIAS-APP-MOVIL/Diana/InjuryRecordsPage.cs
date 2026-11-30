@@ -104,7 +104,7 @@ public sealed class InjuryRecordsPage : DianaPage
                 $"{item.PatientName} · {item.Age} años · {Levels.First(x => x.Value == item.DamageLevel).Label}\n" +
                 $"Carrera: {item.Career}\nLesión: {item.Injury} · Atención {item.CareType}\n" +
                 $"Registro (Bolivia): {item.CreatedAtUtc.ToOffset(TimeSpan.FromHours(-4)):dd/MM/yyyy HH:mm} · {item.PhysicianUsername}" });
-            rows.Add(Action("Editar ficha", () => { Edit(item); return Task.CompletedTask; }));
+            rows.Add(Action("Modificar", () => { Edit(item); return Task.CompletedTask; }));
             rows.Add(Action("Descargar ficha PDF", () => DownloadAsync(item)));
         }
     }
