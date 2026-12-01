@@ -84,6 +84,9 @@ public sealed class AppDbContext(
     public DbSet<Coordination.Callout> Callouts => Set<Coordination.Callout>();
     public DbSet<Coordination.Handoff> Handoffs => Set<Coordination.Handoff>();
 
+    public DbSet<Coordination.OperationalEntry> OperationalEntries => Set<Coordination.OperationalEntry>();
+    public DbSet<Diana.ResponderProfile> ResponderProfiles => Set<Diana.ResponderProfile>();
+
     // JO-02: Notificaciones persistentes
     public DbSet<NotificationEntry> NotificationEntries =>
         Set<NotificationEntry>();
@@ -95,6 +98,8 @@ public sealed class AppDbContext(
     protected override void OnModelCreating(
         ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<Coordination.OperationalEntry>().HasOne<Incident>().WithMany()
+            .HasForeignKey(x => x.IncidentId).OnDelete(DeleteBehavior.Restrict);
         modelBuilder.Entity<Coordination.Callout>().HasKey(x => new { x.IncidentId, x.ModuleId });
         modelBuilder.Entity<Coordination.SpecialtyResult>().HasKey(x => new { x.IncidentId, x.ModuleId, x.Specialty });
         modelBuilder.Entity<Coordination.SpecialtyResult>().HasOne<Coordination.Callout>().WithMany()

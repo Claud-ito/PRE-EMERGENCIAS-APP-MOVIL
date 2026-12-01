@@ -17,6 +17,7 @@ public static class RolePermissions
     {
         var permissions = new HashSet<string>
         {
+            PermissionCodes.ReceiveNotifications,
             PermissionCodes.ReportIncident,
             PermissionCodes.ReadSuggestions,
             PermissionCodes.WriteSuggestions
@@ -32,18 +33,12 @@ public static class RolePermissions
                     PermissionCodes.ManageSupportContacts,
                     PermissionCodes.ConfigureOwnAvailability,
                     PermissionCodes.CoordinateAssignedIncident,
-                    PermissionCodes.ReceiveNotifications,
                     PermissionCodes.ReadInjurySummary,
                     PermissionCodes.ManageIncidentReports
                 ]);
                 break;
-            case UserRole.LiderBrigada:
-            case UserRole.Brigadista:
-                permissions.Add(PermissionCodes.ReceiveNotifications);
-                break;
             case UserRole.Medico:
                 permissions.Add(PermissionCodes.RecordInjury);
-                permissions.Add(PermissionCodes.ReceiveNotifications);
                 break;
         }
         return permissions;

@@ -55,33 +55,6 @@ public sealed class BrigadesController(AppDbContext db, IAuditTrail audit, IServ
         return Ok(result);
     }
     [HttpPut("{id:guid}/members")]
-    public async Task<IActionResult> Members(Guid id, BrigadeMemberInput[] members, CancellationToken ct)
-    {
-        if (!SpecialtiesValid()) return GetSpecialties();
-        await using var tx = await Db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
-        var brigade = await Db.Set<Brigade>().Include(x => x.Members).SingleOrDefaultAsync(x => x.BrigadeId == id, ct);
-        if (brigade is null) return NotFound();
-        if (members.Any(m => m is null || m.UserId == Guid.Empty)) return BadRequest();
-        var ids = members.Select(m => m.UserId).ToArray();
-        if (ids.Distinct().Count() != ids.Length || members.Any(m => !Specialties.Contains(m.Specialty)))
-            return BadRequest();
-        var users = await Db.Users.Where(x => ids.Contains(x.UserId) && x.DeletedAtUtc == null &&
-            (x.Role == UserRole.Brigadista || x.Role == UserRole.LiderBrigada)).CountAsync(ct);
-        if (users != ids.Length) return BadRequest();
-        var now = clock.UtcNow;
-        var leader = await HttpContext.RequestServices.GetRequiredService<IBrigadeLeaderLookup>().GetCurrentLeaderAsync(brigade.ModuleId, now, ct);
-        await BrigadeAssignmentHistory.CloseAsync(Db, brigade.ModuleId, now, ct);
-        if (leader is not null) BrigadeAssignmentHistory.Open(Db, brigade, leader.UserId, members, now);
-        foreach (var previous in brigade.Members.ToArray())
-        {
-            var updated = members.SingleOrDefault(m => m.UserId == previous.UserId);
-            if (updated is null) Db.Remove(previous);
-            else previous.Specialty = updated.Specialty;
-        }
-        foreach (var member in members.Where(m => brigade.Members.All(x => x.UserId != m.UserId)))
-            brigade.Members.Add(new() { UserId = member.UserId, Specialty = member.Specialty });
-        var result = await SaveAsync("brigade.members.update", "Brigade", id, ct);
-        if (result is NoContentResult) await tx.CommitAsync(ct);
-        return result;
-    }
+    public IActionResult Members(Guid id, BrigadeMemberInput[] members) =>
+        Error(403, "leader_manages_members", "La nómina se administra desde el módulo del líder.");
 }

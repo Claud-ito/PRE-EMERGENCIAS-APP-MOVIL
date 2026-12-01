@@ -39,6 +39,8 @@ public sealed class PersistentNotificationSender(
             EventId = request.EventId,
             IncidentId = request.IncidentId,
             Type = request.Type,
+            Message = request.Message, ModuleId = request.ModuleId,
+            ReadAtUtc = request.MarkRead ? clock.UtcNow : null,
             RecipientUserId = request.RecipientUserId,
             RegisteredAtUtc = clock.UtcNow.ToUniversalTime(),
             DeliveryStatus = "Pending"

@@ -106,6 +106,7 @@ public sealed class SuggestionService(
         IncidentSnapshot incident, Guid authorUserId, string text,
         CancellationToken cancellationToken)
     {
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         var now = clock.UtcNow.ToUniversalTime();
         var closedEarly = await ClosedEarlyAtAsync(incident.IncidentId, cancellationToken);
         if (!SuggestionWindow.CanWrite(incident.ClosedAtUtc!.Value, now, closedEarly))
@@ -132,6 +133,7 @@ public sealed class SuggestionService(
             authorUserId, AuditActorKind.User, "suggestion.create",
             "IncidentSuggestion", suggestion.SuggestionId, incident.IncidentId),
             cancellationToken);
+        await tx.CommitAsync(cancellationToken);
         return new(new SuggestionView(
             suggestion.SuggestionId, incident.IncidentId, authorUserId,
             author.Username, text, now), null);
@@ -177,7 +179,7 @@ public sealed class SuggestionService(
 
     /// <summary>
     /// "SySO/Mantenimiento asignado": quien tiene (o tuvo al cerrar) la coordinación del incidente, incluido
-    /// quien la recibió por relevo. Si el incidente no registra coordinador, puede hacerlo cualquier SySO/Mantenimiento.
+    /// quien la recibió por relevo.
     /// </summary>
     private async Task<bool> IsAssignedCoordinatorAsync(Guid incidentId, AuthenticatedUser actor, CancellationToken ct)
     {
@@ -185,7 +187,7 @@ public sealed class SuggestionService(
             || !actor.Permissions.Contains(PermissionCodes.CoordinateAssignedIncident)) return false;
         var coordinator = await db.Incidents.AsNoTracking().Where(x => x.IncidentId == incidentId)
             .Select(x => x.CurrentCoordinatorUserId).SingleOrDefaultAsync(ct);
-        return coordinator is null || coordinator == actor.UserId;
+        return coordinator == actor.UserId;
     }
 
     private Task<DateTimeOffset?> ClosedEarlyAtAsync(Guid incidentId, CancellationToken ct) =>

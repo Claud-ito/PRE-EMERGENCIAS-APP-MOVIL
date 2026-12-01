@@ -45,6 +45,7 @@ public static class DianaModel
             e.HasMany(x => x.Members).WithOne().HasForeignKey(x => x.BrigadeId).OnDelete(DeleteBehavior.Restrict);
         });
         model.Entity<BrigadeMembership>(e => {
+            e.HasIndex(x => x.UserId).IsUnique();
             e.ToTable("BrigadeMembers"); e.HasKey(x => new { x.BrigadeId, x.UserId });
             e.Property(x => x.Specialty).HasMaxLength(100).IsRequired();
         });
