@@ -92,7 +92,7 @@ public sealed class SuggestionsPage : ContentPage
         try
         {
             var thread = await _api.GetAsync(selected.IncidentId);
-            if (_incidentPicker.SelectedItem != selected) return;
+            if ((_incidentPicker.SelectedItem as ClosedChoice)?.IncidentId != selected.IncidentId) return;
             _close.IsVisible = thread.CanCloseMailbox;
             _messages.Clear();
             foreach (var suggestion in thread.Suggestions)

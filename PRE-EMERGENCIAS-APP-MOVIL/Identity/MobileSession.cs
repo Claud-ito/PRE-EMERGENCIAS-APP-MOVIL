@@ -91,7 +91,7 @@ public sealed class MobileSession(HttpClient http, IApiEndpointSettings settings
         try { pending = await response.Content.ReadFromJsonAsync<RegistrationPendingResponse>(Json); }
         catch (JsonException) { }
         catch (NotSupportedException) { }
-        return new(true, message, pending?.ResendAvailableAtUtc);
+        return new(true, message, ResendAvailableAtUtc: pending?.ResendAvailableAtUtc);
     }
 
     private static async Task<string> ReadErrorAsync(HttpResponseMessage response)
