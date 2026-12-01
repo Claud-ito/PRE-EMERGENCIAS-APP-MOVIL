@@ -37,7 +37,7 @@ public sealed class DianaApiClient(
         var user = await session.GetCurrentAsync();
         if (user is null || !user.IsActive) throw new InvalidOperationException("Inicia sesión con una cuenta activa.");
         if (!ApiEndpointSettings.TryNormalize(settings.CurrentUrl, out var address, out var error)) throw new InvalidOperationException(error);
-        using var request = new HttpRequestMessage(method, address + "/api/v1/" + route);
+        using var request = new HttpRequestMessage(method, address + "/" + (route.StartsWith("api/v1/", StringComparison.Ordinal) ? route : "api/v1/" + route));
         if (data is not null) request.Content = JsonContent.Create(data, options: Json);
         await session.AuthorizeAsync(request);
         var response = await http.SendAsync(request);

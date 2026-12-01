@@ -9,7 +9,7 @@ using Univalle.Emergencias.Contracts.Identity;
 
 namespace PRE_EMERGENCIAS_APP_MOVIL.Identity;
 
-public sealed record MobileLoginResult(bool Succeeded, string Message);
+public sealed record MobileLoginResult(bool Succeeded, string Message, DateTimeOffset? ResendAvailableAtUtc = null);
 
 /// <summary>Conserva solo el token en almacenamiento protegido; la API valida cada operación.</summary>
 public sealed class MobileSession(HttpClient http, IApiEndpointSettings settings)
@@ -33,8 +33,14 @@ public sealed class MobileSession(HttpClient http, IApiEndpointSettings settings
         {
             using var response = await http.PostAsJsonAsync(new Uri(new Uri(baseUrl + "/"), AuthRoutes.Register),
                 new RegisterAccountRequest(email?.Trim(), username?.Trim(), password, kind, role), Json);
-            if (response.IsSuccessStatusCode) return new(true, "Enviamos un código a tu correo. Revisa también spam.");
-            return new(false, await ReadErrorAsync(response));
+            if (!response.IsSuccessStatusCode) return new(false, await ReadErrorAsync(response));
+            if (kind == AccountKind.Comunidad)
+            {
+                if (response.StatusCode == HttpStatusCode.Accepted)
+                    return new(false, "El servidor aún requiere código para Comunidad. Actualiza la API para completar este registro.");
+                return await LoginAsync(email, password);
+            }
+            return await ReadPendingRegistrationAsync(response, "Enviamos un código a tu correo. Vence en 10 minutos.");
         }
         catch (HttpRequestException) { return new(false, "No se pudo conectar con el servidor."); }
     }
@@ -66,9 +72,17 @@ public sealed class MobileSession(HttpClient http, IApiEndpointSettings settings
         {
             using var response = await http.PostAsJsonAsync(new Uri(new Uri(baseUrl + "/"), AuthRoutes.ResendRegistrationCode),
                 new ResendRegistrationCodeRequest(email?.Trim()), Json);
-            return response.IsSuccessStatusCode ? new(true, "Si el registro está pendiente, enviamos otro código.") : new(false, await ReadErrorAsync(response));
+            return response.IsSuccessStatusCode
+                ? await ReadPendingRegistrationAsync(response, "Enviamos otro código a tu correo.")
+                : new(false, await ReadErrorAsync(response));
         }
         catch (HttpRequestException) { return new(false, "No se pudo conectar con el servidor."); }
+    }
+
+    private static async Task<MobileLoginResult> ReadPendingRegistrationAsync(HttpResponseMessage response, string message)
+    {
+        var pending = await response.Content.ReadFromJsonAsync<RegistrationPendingResponse>(Json);
+        return new(true, message, pending?.ResendAvailableAtUtc);
     }
 
     private static async Task<string> ReadErrorAsync(HttpResponseMessage response)

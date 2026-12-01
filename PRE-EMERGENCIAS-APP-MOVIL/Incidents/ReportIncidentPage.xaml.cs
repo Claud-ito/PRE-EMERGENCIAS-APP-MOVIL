@@ -74,9 +74,18 @@ public partial class ReportIncidentPage : ContentPage
         }
     }
 
+    private static int GetFloorNumber(string name)
+    {
+        var number = name.StartsWith("Piso ", StringComparison.OrdinalIgnoreCase) ? name[5..] : name;
+        return int.TryParse(number.Trim(), out var floor) ? floor : int.MaxValue;
+    }
+
     private void OnModuleChanged(object? sender, EventArgs e)
     {
-        var floors = (ModulePicker.SelectedItem as ReportModuleOption)?.Floors.ToList() ?? [];
+        var floors = (ModulePicker.SelectedItem as ReportModuleOption)?.Floors
+            .OrderBy(floor => GetFloorNumber(floor.Name))
+            .ThenBy(floor => floor.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ToList() ?? [];
         FloorPicker.ItemsSource = floors;
         FloorPicker.SelectedIndex = floors.Count == 1 ? 0 : -1;
         FloorPicker.IsEnabled = floors.Count > 0;

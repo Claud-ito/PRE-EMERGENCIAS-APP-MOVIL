@@ -83,7 +83,7 @@ public sealed class InjuryRecordsPage : DianaPage
     {
         var cases = await Api.GetAsync<List<InjuryIncidentView>>("injury-records/incidents");
         var choices = cases.Select(x => new IncidentChoice(x,
-            $"{x.ModuleName} · {x.FloorName} · {x.OpenedAtUtc.ToOffset(TimeSpan.FromHours(-4)):dd/MM HH:mm} · {(x.Status == IncidentStatuses.Closed ? "cerrado" : "activo")}")).ToList();
+            $"{x.ModuleName} · {x.FloorName} · {x.OpenedAtUtc.ToOffset(TimeSpan.FromHours(-4)):dd/MM/yyyy HH:mm} · {(x.Status == IncidentStatuses.Closed ? "cerrado" : "activo")}")).ToList();
         incidentPicker.ItemsSource = choices;
         incidentPicker.SelectedItem = choices.FirstOrDefault(x => x.Value.IncidentId.ToString() == IncidentId);
         if (choices.Count == 0) { rows.Clear(); incident.Text = "No hay incidentes registrados."; return; }
@@ -96,7 +96,7 @@ public sealed class InjuryRecordsPage : DianaPage
         if (!Guid.TryParse(IncidentId, out var id) || id == Guid.Empty) {
             incident.Text = "Selecciona el incidente que atendiste o evaluaste."; return;
         }
-        incident.Text = $"Incidente: {id}";
+        incident.Text = (incidentPicker.SelectedItem as IncidentChoice)?.Label ?? $"Incidente: {id}";
         var records = await Api.GetAsync<List<InjuryRecordView>>($"incidents/{id}/injury-records");
         if (records.Count == 0) rows.Add(new Label { Text = "Sin fichas registradas. El incidente puede continuar sin accidentados." });
         foreach (var item in records) {
@@ -111,7 +111,7 @@ public sealed class InjuryRecordsPage : DianaPage
 
     private async Task DownloadAsync(InjuryRecordView item)
     {
-        var doc = await Api.GetAsync<InjuryRecordDocument>(InjuryRecordRoutes.Document(item.IncidentId, item.InjuryRecordId).Replace("/api/v1/", ""));
+        var doc = await Api.GetAsync<InjuryRecordDocument>(InjuryRecordRoutes.Document(item.IncidentId, item.InjuryRecordId));
         await PrintablePdf.ShareAsync("Ficha_medica", [
             "FICHA DE ATENCION — UNIVALLE, Santa Cruz", $"Incidente: {doc.IncidentType} · {doc.ModuleName} · {doc.FloorName}",
             $"Fecha: {doc.IncidentOpenedAtUtc.ToOffset(TimeSpan.FromHours(-4)):dd/MM/yyyy HH:mm}", $"Nombre: {doc.PatientName}",

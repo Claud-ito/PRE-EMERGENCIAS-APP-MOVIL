@@ -250,13 +250,32 @@ public partial class CoordinatedIncidentsPage : ContentPage
         try
         {
             var report = await _coordination.GetAsync<IncidentFinalReportView>($"incident-reports/{card.ReportId}");
-            var lines = new List<string> { "INFORME DE INCIDENTE — UNIVALLE", report.InstitutionalContext,
-                $"Informe: {report.ReportId}", $"Incidente: {report.IncidentType} · {report.ModuleName} · {report.FloorName}",
-                $"Fecha del incidente: {report.IncidentOpenedAtUtc.ToOffset(Bolivia):dd/MM/yyyy HH:mm}",
-                $"Fecha del informe: {report.GeneratedAtUtc.ToOffset(Bolivia):dd/MM/yyyy HH:mm}", $"Reportado por: {report.ReportedByUsername ?? "Usuario histórico"}", "Personas involucradas:" };
-            lines.AddRange(report.InvolvedPersons.Select(x => $"{x.PatientName} · {x.Age} años · {x.DamageLevel} · {x.Injury} · Atención {x.CareType}"));
-            lines.AddRange(["Descripción:", report.Description ?? "", "Consecuencias:", report.Consequences ?? "", "Causa:", report.Cause ?? "", "Acciones tomadas:", report.ActionsTaken ?? ""]);
-            await PrintablePdf.ShareAsync("Informe_incidente", lines);
+            var lines = new List<string>
+            {
+                "## DATOS DEL INCIDENTE",
+                $"N.º {report.ReportId}",
+                report.InstitutionalContext,
+                $"Sitio: {report.ModuleName} · {report.FloorName}",
+                $"Fecha y hora del incidente: {report.IncidentOpenedAtUtc.ToOffset(Bolivia):dd/MM/yyyy HH:mm}",
+                $"Fecha y hora del informe: {report.GeneratedAtUtc.ToOffset(Bolivia):dd/MM/yyyy HH:mm}",
+                "## NATURALEZA Y PERSONAS ATENDIDAS",
+                $"Tipo de incidente: {report.IncidentType}"
+            };
+            lines.AddRange(report.InvolvedPersons.Select(person =>
+                $"{person.PatientName} · {person.Age} años · {person.DamageLevel} · {person.Injury} · Atención {person.CareType}"));
+            foreach (var (heading, value) in new[]
+            {
+                ("12. INCIDENTE", report.Description),
+                ("13. CONSECUENCIAS", report.Consequences),
+                ("14. CAUSA", report.Cause),
+                ("15. DEFENSA · ACCIONES TOMADAS", report.ActionsTaken)
+            })
+            {
+                lines.Add($"## {heading}");
+                lines.AddRange((value ?? "").Replace("\r", "").Split('\n').Select(line => " " + line));
+            }
+            lines.Add($"16. Reportado por: {report.ReportedByUsername ?? "Usuario histórico"}");
+            await PrintablePdf.ShareAsync("Informe_incidente", lines, incidentForm: true);
         }
         catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException) { MessageLabel.Text = ex.Message; }
         finally { button.IsEnabled = true; }
