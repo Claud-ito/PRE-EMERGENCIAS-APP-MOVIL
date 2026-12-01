@@ -152,7 +152,7 @@ public partial class AppShell : Shell
         _reportTab.IsVisible = user?.Permissions.Contains(PermissionCodes.ReportIncident) == true;
         _coordinatedTab.IsVisible =
             user?.Permissions.Contains(PermissionCodes.CoordinateAssignedIncident) == true;
-        _dianaTab.IsVisible = user?.Role == UserRole.LiderBrigada || user?.Permissions.Any(permission =>
+        _dianaTab.IsVisible = user?.Role is UserRole.LiderBrigada or UserRole.Brigadista || user?.Permissions.Any(permission =>
             permission is PermissionCodes.ManageLocations
                 or PermissionCodes.ManageBrigades
                 or PermissionCodes.ManageSupportContacts

@@ -231,6 +231,19 @@ public partial class CoordinatedIncidentsPage : ContentPage
             var fields = new VerticalStackLayout { Spacing = 7 };
             fields.Add(new Label { Text = $"Datos vinculados: {report.InstitutionalContext} · {report.IncidentType} · {report.ModuleName} · {report.FloorName} · Informó: {report.ReportedByUsername ?? "Usuario histórico"} · {report.IncidentOpenedAtUtc.ToOffset(Bolivia):dd/MM/yyyy HH:mm}", FontSize = 13 });
             foreach (var person in report.InvolvedPersons) fields.Add(new Label { Text = $"{person.PatientName} · {person.Age} años · {person.DamageLevel} · {person.Injury} · Atención {person.CareType}", FontSize = 13 });
+            if (report.Suggestions is { Count: > 0 })
+            {
+                fields.Add(new Label { Text = "Sugerencias recibidas", FontAttributes = FontAttributes.Bold });
+                foreach (var suggestion in report.Suggestions)
+                    fields.Add(new Label { Text = $"{suggestion.AuthorName} · {suggestion.Text}" });
+            }
+            if (report.MedicalReferrals is { Count: > 0 })
+            {
+                fields.Add(new Label { Text = "Derivaciones y contactos", FontAttributes = FontAttributes.Bold });
+                foreach (var referral in report.MedicalReferrals)
+                    foreach (var contact in referral.Contacts)
+                        fields.Add(new Label { Text = $"{referral.Person.PatientName} · {contact.CenterName} · {contact.Responsible}" });
+            }
             fields.Add(description); fields.Add(consequences); fields.Add(cause); fields.Add(actions);
             var save = new Button { Text = "Guardar campos manuales" };
             var cancel = new Button { Text = "Cancelar" };
@@ -264,7 +277,7 @@ public partial class CoordinatedIncidentsPage : ContentPage
             var lines = new List<string>
             {
                 "## DATOS DEL INCIDENTE",
-                $"N.º {report.ReportId}",
+                report.Number > 0 ? $"N.º {report.Number:000000}" : $"N.º {report.ReportId}",
                 $"Identificador del incidente: {report.IncidentId}",
                 report.InstitutionalContext,
                 $"Sitio: {report.ModuleName} · {report.FloorName}",
@@ -285,6 +298,19 @@ public partial class CoordinatedIncidentsPage : ContentPage
             {
                 lines.Add($"## {heading}");
                 lines.AddRange((value ?? "").Replace("\r", "").Split('\n').Select(line => " " + line));
+            }
+            if (report.Suggestions is { Count: > 0 })
+            {
+                lines.Add("## SUGERENCIAS");
+                foreach (var suggestion in report.Suggestions)
+                    lines.Add($" {suggestion.AuthorName} · {suggestion.Text}");
+            }
+            if (report.MedicalReferrals is { Count: > 0 })
+            {
+                lines.Add("## DERIVACIONES Y CONTACTOS");
+                foreach (var referral in report.MedicalReferrals)
+                    foreach (var contact in referral.Contacts)
+                        lines.Add($" {referral.Person.PatientName} · {contact.CenterName} · {contact.Responsible} · {contact.ContactedAtUtc.ToOffset(Bolivia):dd/MM/yyyy HH:mm}");
             }
             lines.Add($"16. Reportado por: {report.ReportedByUsername ?? "Usuario histórico"}");
             await PrintablePdf.ShareAsync("Informe_incidente", lines, incidentForm: true);
@@ -445,10 +471,94 @@ public partial class CoordinatedIncidentsPage : ContentPage
             foreach (var report in incident.Reports.OrderBy(x => x.ReportedAtUtc))
                 content.Children.Add(BuildReport(report));
             content.Children.Add(BuildHandoffSection(incident));
+            var operations = new Button { Text = "Operaciones del incidente" };
+            operations.Clicked += async (_, _) => await OpenOperationsAsync(incident.IncidentId);
+            content.Add(operations);
+            var location = new Button { Text = "Ubicación del incidente" };
+            location.Clicked += async (_, _) => await Shell.Current.GoToAsync("incident-location",
+                new ShellNavigationQueryParameters { ["incidentId"] = incident.IncidentId });
+            content.Add(location);
         }
 
         return new Border { Padding = 14, Content = content };
     }
+
+    private async Task OpenOperationsAsync(Guid incidentId)
+    {
+        var route = $"coordination/{incidentId}";
+        var fields = new VerticalStackLayout { Padding = 24, Spacing = 12 };
+        var modal = new ContentPage { Title = "Operaciones", Content = new ScrollView { Content = fields } };
+        var status = new Label();
+        fields.Add(status);
+        var severity = new Picker { Title = "Gravedad", ItemsSource = Enum.GetValues<PreliminarySeverity>() };
+        var instruction = new Editor { Placeholder = "Orden para el líder", MaxLength = 1000 };
+        var service = new Entry { Placeholder = "Servicio de bomberos contactado", MaxLength = 200 };
+        var history = new VerticalStackLayout { Spacing = 6 };
+        fields.Add(severity);
+        AddOperation("Registrar evaluación", "evaluations", id => severity.SelectedItem is PreliminarySeverity value
+            ? new EvaluationInput(id, value) : throw new InvalidOperationException("Selecciona la gravedad."));
+        fields.Add(instruction);
+        AddOperation("Enviar orden", "orders", id => new OrderInput(id, RequiredOperationText(instruction.Text, "la orden")));
+        fields.Add(service);
+        AddOperation("Registrar llamada realizada", "fire-calls", id => new FireCallInput(id,
+            RequiredOperationText(service.Text, "el servicio"), DateTimeOffset.UtcNow));
+        AddOperation("Cerrar incidente", "close", _ => null, true);
+        fields.Add(history);
+        var back = new Button { Text = "Volver" };
+        back.Clicked += async (_, _) => await Navigation.PopModalAsync();
+        fields.Add(back);
+        await Navigation.PushModalAsync(modal);
+        try { await RefreshHistoryAsync(); }
+        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or System.Text.Json.JsonException)
+        { status.Text = ex.Message; }
+
+        void AddOperation(string title, string path, Func<Guid, object?> body, bool closesIncident = false)
+        {
+            var button = new Button { Text = title };
+            object? pending = null;
+            button.Clicked += async (_, _) =>
+            {
+                fields.IsEnabled = false;
+                try
+                {
+                    if (closesIncident && !await modal.DisplayAlertAsync("Cerrar incidente", "Se inicia el plazo del buzón de sugerencias.", "Cerrar", "Cancelar")) return;
+                    pending ??= body(Guid.NewGuid());
+                    await _coordination.ChangeAsync(HttpMethod.Post, $"{route}/{path}", pending);
+                    pending = null;
+                    if (closesIncident)
+                    {
+                        await Navigation.PopModalAsync();
+                        await LoadAsync(force: true);
+                        return;
+                    }
+                    status.Text = "Operación registrada.";
+                    await RefreshHistoryAsync();
+                }
+                catch (HttpRequestException) { status.Text = "Falló la conexión. Reintenta para reenviar la misma operación."; }
+                catch (Exception ex) when (ex is InvalidOperationException or System.Text.Json.JsonException) { pending = null; status.Text = ex.Message; }
+                finally { fields.IsEnabled = true; }
+            };
+            fields.Add(button);
+        }
+
+        async Task RefreshHistoryAsync()
+        {
+            var operations = await _coordination.GetAsync<OperationsHistory>($"{route}/operations");
+            history.Clear();
+            history.Add(new Label { Text = $"Gravedad inicial: {operations.InitialSeverity}" });
+            foreach (var entry in operations.Entries)
+            {
+                var kind = entry.Kind switch { "evaluation" => "Evaluación", "order" => "Orden", "fire-call" => "Llamada a bomberos", _ => entry.Kind };
+                history.Add(new Label { Text = $"{entry.RecordedAtUtc.ToOffset(Bolivia):dd/MM HH:mm} · {kind}: {entry.Text ?? entry.Severity?.ToString()}" });
+            }
+        }
+    }
+
+    private static string RequiredOperationText(string? value, string field) =>
+        string.IsNullOrWhiteSpace(value) ? throw new InvalidOperationException($"Completa {field}.") : value.Trim();
+
+    private sealed record OperationsHistory(PreliminarySeverity? InitialSeverity, OperationEntry[] Entries);
+    private sealed record OperationEntry(string Kind, PreliminarySeverity? Severity, string? Text, DateTimeOffset RecordedAtUtc);
 
     private static View BuildReport(IncidentReportView report)
     {

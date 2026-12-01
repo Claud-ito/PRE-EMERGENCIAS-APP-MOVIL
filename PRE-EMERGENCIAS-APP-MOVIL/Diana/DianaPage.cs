@@ -12,9 +12,10 @@ public abstract class DianaPage : ContentPage
     private readonly string permission;
     private readonly bool physician;
     private readonly bool leader;
+    private readonly bool responder;
     private bool running;
-    protected DianaPage(DianaApiClient api, IDianaMobileSession session, string title, string permission, bool physician = false, bool leader = false) {
-        Api = api; Session = session; Title = title; this.permission = permission; this.physician = physician; this.leader = leader;
+    protected DianaPage(DianaApiClient api, IDianaMobileSession session, string title, string permission, bool physician = false, bool leader = false, bool responder = false) {
+        Api = api; Session = session; Title = title; this.permission = permission; this.physician = physician; this.leader = leader; this.responder = responder;
         var content = new VerticalStackLayout { Padding = 20, Spacing = 16 };
         content.Add(new Label { Text = title, FontSize = 24, FontAttributes = FontAttributes.Bold });
         content.Add(Status); content.Add(activity); content.Add(Form); Content = new ScrollView { Content = content };
@@ -26,7 +27,7 @@ public abstract class DianaPage : ContentPage
             var user = await Session.GetCurrentAsync();
             if (user is null) { Status.Text = "Inicia sesión para continuar."; return; }
             if (!user.IsActive || !user.Permissions.Contains(permission) ||
-                (leader ? user.Role != UserRole.LiderBrigada : physician ? user.Role != UserRole.Medico : user.Role is not (UserRole.SySO or UserRole.Mantenimiento))) {
+                (leader ? user.Role != UserRole.LiderBrigada : physician ? user.Role != UserRole.Medico : responder ? user.Role != UserRole.Brigadista : user.Role is not (UserRole.SySO or UserRole.Mantenimiento))) {
                 Status.Text = "Tu cuenta no tiene acceso a esta pantalla."; return;
             }
             Form.IsVisible = true; await LoadAsync();

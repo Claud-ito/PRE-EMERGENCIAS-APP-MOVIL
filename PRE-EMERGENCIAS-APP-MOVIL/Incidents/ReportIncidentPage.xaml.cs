@@ -19,11 +19,18 @@ public partial class ReportIncidentPage : ContentPage
 
     private bool _optionsLoaded;
     private bool _busy;
+    private Guid? _lastIncidentId;
+    private readonly ToolbarItem _location = new() { Text = "Ubicación del reporte" };
 
     public ReportIncidentPage(IncidentApiClient api)
     {
         InitializeComponent();
         _api = api;
+        _location.Clicked += async (_, _) =>
+        {
+            if (_lastIncidentId is Guid id) await Shell.Current.GoToAsync("incident-location",
+                new ShellNavigationQueryParameters { ["incidentId"] = id });
+        };
     }
 
     protected override async void OnAppearing()
@@ -147,6 +154,8 @@ public partial class ReportIncidentPage : ContentPage
             {
                 var response = result.Value!;
                 ResetForm();
+                _lastIncidentId = response.IncidentId;
+                if (!ToolbarItems.Contains(_location)) ToolbarItems.Add(_location);
                 StatusLabel.Text = response.IncidentCreated
                     ? $"Reporte enviado. Se abrió un incidente nuevo en ese lugar.\nHora del servidor: {response.ReportedAtUtc.ToLocalTime():HH:mm:ss}"
                     : $"Reporte enviado. Ya había un incidente activo en ese lugar: tu reporte se agregó como aporte.\nHora del servidor: {response.ReportedAtUtc.ToLocalTime():HH:mm:ss}";

@@ -163,34 +163,22 @@ public sealed class UsersPage : ContentPage
         _deleteAll.IsEnabled = false;
         try
         {
-            var users = await ListFilteredAsync();
-            var inactive = users.Where(user => !user.IsActive).ToArray();
-            var activeCount = users.Count - inactive.Length;
-            if (inactive.Length == 0)
+            var filter = new UserListFilter((UserStatusFilter)Math.Max(0, _status.SelectedIndex),
+                Roles[Math.Max(0, _role.SelectedIndex)].Role, _email.Text);
+            var preview = await _api.PreviewBulkDeleteAsync(filter);
+            if (preview.Eligible == 0)
             {
-                await DisplayAlertAsync("Eliminar Todos",
-                    $"El filtro muestra 0 cuentas inactivas y {activeCount} activas.", "Aceptar");
+                await DisplayAlertAsync("Eliminar Todos", preview.Message, "Aceptar");
                 return;
             }
 
             if (!await DisplayAlertAsync("Eliminar Todos",
-                $"Se eliminarán {inactive.Length} cuentas inactivas del filtro. Cuentas activas protegidas: {activeCount}.",
+                $"Se eliminarán {preview.Eligible} cuentas inactivas. Se conservarán {preview.NotEligible} cuentas.",
                 "Eliminar cuentas inactivas", "Cancelar")) return;
 
-            var deleted = 0;
-            foreach (var user in inactive)
-            {
-                try
-                {
-                    await _api.DeleteAsync(user.UserId);
-                    deleted++;
-                }
-                catch (InvalidOperationException) { }
-                catch (HttpRequestException) { break; }
-            }
-
+            var result = await _api.BulkDeleteAsync(new UserBulkDeleteRequest(filter, preview.Eligible));
             await RefreshAsync();
-            _message.Text = $"Cuentas eliminadas: {deleted} de {inactive.Length}.";
+            _message.Text = result.Message;
         }
         catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException)
         {

@@ -13,9 +13,11 @@ public sealed class DianaMenuPage : ContentPage
         var user = await session.GetCurrentAsync();
         if (user is null || !user.IsActive) { menu.Add(new Label { Text = "Inicia sesión con una cuenta activa para continuar." }); return; }
         if (user.Role is UserRole.SySO or UserRole.Mantenimiento) {
+            Add(user, PermissionCodes.CoordinateAssignedIncident, "Ubicaciones", "location-settings");
             Add(user, PermissionCodes.ManageSupportContacts, "Contactos y Módulos", "diana-contacts");
         }
-        if (user.Role == UserRole.LiderBrigada) Add(user, PermissionCodes.ReceiveNotifications, "Mi brigada", "leader-structure");
+        if (user.Role == UserRole.LiderBrigada) Add(user, PermissionCodes.ReceiveNotifications, "Módulo y Miembros", "leader-structure");
+        if (user.Role == UserRole.Brigadista) Add(user, PermissionCodes.ReceiveNotifications, "Mi Módulo", "responder-module");
         if (user.Role == UserRole.Medico) Add(user, PermissionCodes.RecordInjury, "Registro de accidentados", "diana-injuries");
         if (menu.Children.Count == 1) menu.Add(new Label { Text = "Tu cuenta no tiene operaciones disponibles en este módulo." });
     }
