@@ -75,13 +75,30 @@ public sealed class DianaIdentityIntegrationTests
     {
         await f.SignInAsync(UserRole.SySO);
         var leader = await f.AddUserAsync("lider.nuevo", UserRole.LiderBrigada);
-        var member = f.Users[UserRole.Brigadista];
+        var responder = await f.AddUserAsync("brigadista.verificado", UserRole.Brigadista);
+        var member = responder.UserId;
         var directory = await f.GetAsync<BrigadeUser[]>("api/v1/brigades/users");
         Assert.Contains(directory, u => u.UserId == leader.UserId);
         Assert.DoesNotContain(directory, u => u.UserId == f.Users[UserRole.Medico]);
         var (moduleA, _, brigade) = await f.StructureAsync("A", "Módulo A", leader.Email);
         var input = new BrigadeMemberInput[] { new(member, "Evacuación") };
-        Assert.Equal(HttpStatusCode.NoContent,(await f.Http.PutAsJsonAsync($"api/v1/brigades/{brigade}/members", input)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden,(await f.Http.PutAsJsonAsync($"api/v1/brigades/{brigade}/members", input)).StatusCode);
+        await f.SignInAsync(responder.Email);
+        Assert.Equal(HttpStatusCode.NoContent, (await f.Http.PutAsJsonAsync("api/v1/structure/responder/mine", new ResponderChoice(null, "Evacuación"))).StatusCode);
+        await f.SignInAsync(leader.Email);
+        Assert.Equal(HttpStatusCode.NoContent, (await f.Http.PutAsync($"api/v1/structure/mine/members/{member}", null)).StatusCode);
+        var roster = await f.GetAsync<JsonElement>("api/v1/structure/mine");
+        Assert.Equal(member, roster.GetProperty("members")[0].GetProperty("userId").GetGuid());
+        Assert.Equal(HttpStatusCode.NoContent, (await f.Http.DeleteAsync($"api/v1/structure/mine/members/{member}")).StatusCode);
+        var available = await f.GetAsync<JsonElement>("api/v1/structure/mine/available?search=verificado");
+        Assert.Equal(member, available[0].GetProperty("userId").GetGuid());
+        Assert.Equal(HttpStatusCode.NoContent, (await f.Http.PutAsync($"api/v1/structure/mine/members/{member}", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await f.Http.PutAsync("api/v1/structure/mine/floors/5", null)).StatusCode);
+        Assert.Equal(5, (await f.GetAsync<JsonElement>("api/v1/structure/mine")).GetProperty("floors").GetArrayLength());
+        await f.SignInAsync(responder.Email);
+        var assigned = await f.GetAsync<JsonElement>("api/v1/structure/responder/mine");
+        Assert.Equal(moduleA.ModuleId, assigned.GetProperty("assignment").GetProperty("moduleId").GetGuid());
+        await f.SignInAsync(UserRole.SySO);
         var status = await f.GetAsync<ModuleBrigadeStatus>($"api/v1/brigades/modules/{moduleA.ModuleId}/leader");
         Assert.Equal(leader.UserId,status.Leader!.LeaderUserId);
         Assert.Equal(leader.Username,status.Leader.LeaderName);
@@ -95,11 +112,11 @@ public sealed class DianaIdentityIntegrationTests
         Assert.Equal(HttpStatusCode.NoContent, (await f.Http.DeleteAsync($"api/v1/users/{leader.UserId}")).StatusCode);
         Assert.DoesNotContain(await f.GetAsync<BrigadeUser[]>("api/v1/brigades/users"), u => u.UserId == leader.UserId);
         Assert.Null((await f.GetAsync<ModuleBrigadeStatus>($"api/v1/brigades/modules/{moduleA.ModuleId}/leader")).Leader);
-        Assert.Equal(HttpStatusCode.BadRequest,
+        Assert.Equal(HttpStatusCode.Forbidden,
             (await f.Http.PutAsJsonAsync($"api/v1/brigades/{brigade}/members", new BrigadeMemberInput[] {new(leader.UserId, "Evacuación")}, DianaIdentityHost.Json)).StatusCode);
         await using var scope = f.App.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        Assert.Equal(2, await db.Set<BrigadeModuleAssignment>().CountAsync());
+        Assert.Equal(4, await db.Set<BrigadeModuleAssignment>().CountAsync());
         Assert.Equal(leader.UserId, (await db.Set<Brigade>().SingleAsync()).LeaderUserId);
     }
 

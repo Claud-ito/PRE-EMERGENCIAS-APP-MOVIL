@@ -65,12 +65,12 @@ public sealed class DianaBrigadeTests
         structure.HttpContext.RequestServices = services;
         var controller = new BrigadesController(db,audit,clock,config) { ControllerContext = structure.ControllerContext };
         controller.HttpContext.Items[DianaAccessAttribute.ActorKey] = admin;
-        Assert.IsType<BadRequestResult>(await controller.Members(brigade.BrigadeId, [new(member.UserId,"Inválida")],default));
-        Assert.IsType<BadRequestResult>(await controller.Members(brigade.BrigadeId, [null!], default));
-        member.DeletedAtUtc = clock.UtcNow; await db.SaveChangesAsync();
-        Assert.IsType<BadRequestResult>(await controller.Members(brigade.BrigadeId, [new(member.UserId,"Evacuación")], default));
-        member.DeletedAtUtc = null; await db.SaveChangesAsync();
-        Assert.IsType<NoContentResult>(await controller.Members(brigade.BrigadeId, [new(member.UserId,"Evacuación")],default));
+        var responders = new ResponderController(db, lookup, clock, config) { ControllerContext = structure.ControllerContext };
+        member.EmailVerifiedAtUtc = clock.UtcNow;
+        await db.SaveChangesAsync();
+        Actor(new(member.UserId, true, member.Role, RolePermissions.For(member.Role)));
+        Assert.IsType<BadRequestResult>(await responders.Choose(new(brigade.ModuleId, "Inválida"), default));
+        Assert.IsType<NoContentResult>(await responders.Choose(new(brigade.ModuleId, "Evacuación"), default));
         var status = Assert.IsType<ModuleBrigadeStatus>(Assert.IsType<OkObjectResult>(
             await controller.ModuleLeader(brigade.ModuleId, default)).Value);
         Assert.Equal(first.Username, status.Leader!.LeaderName);

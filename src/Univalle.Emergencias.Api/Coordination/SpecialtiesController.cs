@@ -26,6 +26,20 @@ public sealed class SpecialtiesController(AppDbContext db, IBrigadeLeaderLookup 
             .OrderBy(x => x.Specialty).ToListAsync(ct));
     }
 
+    [HttpPost("~/api/v1/coordination/{incidentId:guid}/modules/{moduleId:guid}/notify-members")]
+    public async Task<IActionResult> NotifyAll(Guid incidentId, Guid moduleId, CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+        var leader = await leaders.GetCurrentLeaderAsync(moduleId, clock.UtcNow, ct);
+        if (leader?.UserId != Actor) return StatusCode(403);
+        var incident = await db.Incidents.SingleOrDefaultAsync(x => x.IncidentId == incidentId && x.Status == IncidentStatuses.Active, ct);
+        var call = await db.Callouts.SingleOrDefaultAsync(x => x.IncidentId == incidentId && x.ModuleId == moduleId && x.BrigadeId == leader.BrigadeId, ct);
+        if (incident == null || call == null) return Conflict();
+        await CalloutService.NotifyMembersAsync(db, sender, call, leader, await CalloutService.DescribeAsync(db, incident, ct), clock.UtcNow, ct);
+        await tx.CommitAsync(ct);
+        return NoContent();
+    }
+
     [HttpPost("{specialty}")]
     public async Task<IActionResult> Notify(Guid incidentId, Guid moduleId, string specialty, CancellationToken ct)
     {

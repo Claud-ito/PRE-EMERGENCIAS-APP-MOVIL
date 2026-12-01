@@ -58,7 +58,7 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
     [InlineData(true, true, false, true)]
     [InlineData(false, true, false, false)]
     [InlineData(true, false, false, false)]
-    [InlineData(true, true, true, false)]
+    [InlineData(false, true, true, false)]
     public async Task ReportToInitialAlertToCallout(bool enabled, bool covered, bool manual, bool expectAuto)
     {
         await using var database = await SqliteIncidentDatabase.CreateAsync();
@@ -68,16 +68,16 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
             await Controller(db, coordinator).Configure(new(enabled), default);
             var audit = new EfAuditTrail(db, clock);
             var alerts = new InitialAlertDispatcher(db, new PersistentNotificationSender(db, clock),
-                clock, audit, NullLogger<InitialAlertDispatcher>.Instance);
+                clock, audit, NullLogger<InitialAlertDispatcher>.Instance, Calls(db));
             var report = new IncidentReportService(db, clock, new DevLocationCatalog(),
                 new FixedTurnResolver(covered ? coordinator : null), audit, alerts, new RaceCountingLogger());
             var request = IncidentHarness.Request(DevLocationCatalog.ModuleA, DevLocationCatalog.ModuleAFloor0, Guid.NewGuid());
             var result = Assert.IsType<SubmitReportResult.Accepted>(await report.SubmitAsync(Guid.NewGuid(), request));
             incidentId = result.Response.IncidentId;
-            clock.Now += TimeSpan.FromSeconds(119);
+            Assert.Equal(expectAuto, await db.Callouts.AnyAsync());
             await report.SubmitAsync(Guid.NewGuid(), request with { ClientRequestId = Guid.NewGuid() });
             Assert.False(await Calls(db).RegisterAsync(incidentId, null, default));
-            var initial = await db.NotificationEntries.AsNoTracking().SingleOrDefaultAsync();
+            var initial = await db.NotificationEntries.AsNoTracking().SingleOrDefaultAsync(x => x.Type == "incident.initial-alert");
             Assert.Equal(covered, initial is not null);
             if (initial is not null)
             {
@@ -88,10 +88,8 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
             }
             if (manual) Assert.True(await Calls(db).RegisterAsync(incidentId, coordinator, default));
         }
-        // A new scope reconstructs the pending deadline from storage.
-        clock.Now += TimeSpan.FromSeconds(1);
+        // Reopening the database must preserve the immediate callout.
         await using var recovered = database.NewContext();
-        Assert.Equal(expectAuto, await Calls(recovered).RegisterAsync(incidentId, null, default));
         Assert.False(await Calls(recovered).RegisterAsync(incidentId, null, default));
         Assert.Equal(covered ? coordinator : (Guid?)null, (await recovered.Incidents.SingleAsync()).CurrentCoordinatorUserId);
         var call = await recovered.Callouts.SingleOrDefaultAsync();
@@ -243,6 +241,7 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
             db.AddRange(module, brigade, officer, responder, new AuthorizedEmail { AuthorizedEmailId = Guid.NewGuid(), Email = officer.Email, Roles = "LiderBrigada",
                 ModuleId = module.ModuleId, LeaderModuleCode = code, NormalizedEmail = officer.NormalizedEmail },
                 new BrigadeMembership { BrigadeId = brigade.BrigadeId, UserId = responder.UserId, Specialty = "Evacuación" });
+            if (automatic) db.AutoPreferences.Add(new() { CoordinatorUserId = officer.UserId, Enabled = true });
             modules.Add(module); brigades.Add(brigade); officers.Add(officer.UserId); responders.Add(responder.UserId);
         }
         var id = Guid.NewGuid();
@@ -273,7 +272,11 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
                 new AuthenticatedUser(user, true, UserRole.LiderBrigada, RolePermissions.For(UserRole.LiderBrigada));
             Actor(officers[(i+1)%3]);
             Assert.Equal(403, Assert.IsType<StatusCodeResult>(await actions.Notify(id, moduleId, "Evacuación", default)).StatusCode);
+            Assert.Equal(403, Assert.IsType<StatusCodeResult>(await actions.NotifyAll(id, moduleId, default)).StatusCode);
             Actor(officers[i]);
+            Assert.Equal(automatic, await db.NotificationEntries.AnyAsync(x => x.ModuleId == moduleId && x.Type == "incident.members"));
+            Assert.IsType<NoContentResult>(await actions.NotifyAll(id, moduleId, default));
+            Assert.IsType<NoContentResult>(await actions.NotifyAll(id, moduleId, default));
             Assert.IsType<NoContentResult>(await actions.Notify(id, moduleId, "Evacuación", default));
             Assert.IsType<ConflictResult>(await actions.Notify(id, moduleId, "Evacuación", default));
             var result = await db.Set<SpecialtyResult>().AsNoTracking().SingleAsync(x => x.ModuleId == moduleId);
@@ -284,7 +287,62 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
         Assert.Equal(modules[0].ModuleId,(await db.Incidents.SingleAsync()).ModuleId);
         Assert.Equal(responders.Order(), (await db.NotificationEntries.Where(x => x.Type == "incident.specialty")
             .Select(x => x.RecipientUserId).ToListAsync()).Order());
-        Assert.Equal(6, await db.NotificationEntries.CountAsync());
+        Assert.Equal(9, await db.NotificationEntries.CountAsync());
+        Assert.Equal(responders.Order(), (await db.NotificationEntries.Where(x => x.Type == "incident.members").Select(x => x.RecipientUserId).ToListAsync()).Order());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HandoffClosureAndMailboxPreserveOperationalHistory(bool closeEarly)
+    {
+        await using var database = await SqliteIncidentDatabase.CreateAsync();
+        await using var db = database.NewContext();
+        var id = Guid.NewGuid();
+        var incident = new Incident { IncidentId = id, CurrentCoordinatorUserId = coordinator, OpenedAtUtc = clock.UtcNow };
+        var successor = new UserAccount { UserId = Guid.NewGuid(), Role = UserRole.Mantenimiento, Username = "Encargado", NormalizedEmail = "A", NormalizedUsername = "A" };
+        var witness = new UserAccount { UserId = Guid.NewGuid(), Role = UserRole.ComunidadTestigo, Username = "Testigo", NormalizedEmail = "B", NormalizedUsername = "B" };
+        db.AddRange(incident, successor, witness);
+        await db.SaveChangesAsync();
+        var sender = new PersistentNotificationSender(db, clock);
+        OperationsController As(Guid actor) => new(db, clock, new Lookup(leader), sender)
+            { ControllerContext = Controller(db, actor).ControllerContext };
+        var operations = As(coordinator);
+        var evaluation = new Contracts.Incidents.EvaluationInput(Guid.NewGuid(), Contracts.Incidents.PreliminarySeverity.Grave);
+        Assert.IsType<NoContentResult>(await operations.Evaluate(id, evaluation, default));
+        Assert.Empty(db.NotificationEntries);
+        var order = new Contracts.Incidents.OrderInput(Guid.NewGuid(), "Evacuar el piso");
+        Assert.IsType<NoContentResult>(await operations.Order(id, order, default));
+        Assert.IsType<NoContentResult>(await operations.Order(id, order, default));
+        var notice = Assert.Single(db.NotificationEntries);
+        Assert.Equal(leader, notice.RecipientUserId);
+        Assert.Equal(order.Instruction, notice.Message);
+        Assert.IsType<NoContentResult>(await operations.FireCall(id, new(Guid.NewGuid(), "Bomberos municipales", clock.UtcNow), default));
+        Assert.Equal(3, await db.OperationalEntries.CountAsync());
+        Assert.IsType<NoContentResult>(await Controller(db, coordinator).Propose(id, new(successor.UserId), default));
+        Assert.IsType<NoContentResult>(await Controller(db, successor.UserId).Accept((await db.Handoffs.SingleAsync()).Id, default));
+        Assert.Equal(403, Assert.IsType<StatusCodeResult>(await operations.Close(id, default)).StatusCode);
+        var assigned = As(successor.UserId);
+        Assert.IsType<NoContentResult>(await assigned.Close(id, default));
+        Assert.IsType<NoContentResult>(await assigned.Close(id, default));
+        Assert.IsType<ConflictResult>(await assigned.Order(id, order with { RequestId = Guid.NewGuid() }, default));
+        var closure = Assert.Single(db.NotificationEntries.Where(x => x.Type == "incident.closed"));
+        Assert.Equal(witness.UserId, closure.RecipientUserId);
+        Assert.Equal(successor.UserId, incident.ClosedByUserId);
+        var closedAt = clock.UtcNow;
+        var snapshot = (await new EfIncidentReader(db).GetByIdAsync(id))!;
+        var audit = new EfAuditTrail(db, clock);
+        var reports = new Api.Reports.IncidentFinalReportService(db, clock, audit);
+        var suggestions = new Api.Suggestions.SuggestionService(db, new DevLocationCatalog(), clock, audit);
+        Assert.Null((await suggestions.WriteAsync(snapshot, witness.UserId, "Comentario inicial", default)).ErrorCode);
+        Assert.Equal(0, await reports.EnsureDueReportsAsync());
+        clock.Now += TimeSpan.FromHours(closeEarly ? 1 : 6);
+        if (closeEarly) Assert.IsType<NoContentResult>(await assigned.CloseMailbox(id, default));
+        Assert.NotNull((await suggestions.WriteAsync(snapshot, witness.UserId, "Fuera de plazo", default)).ErrorCode);
+        Assert.Equal(1, await reports.EnsureDueReportsAsync());
+        Assert.Equal(0, await reports.EnsureDueReportsAsync());
+        Assert.Single(db.IncidentSuggestions);
+        Assert.Equal(closedAt, incident.ClosedAtUtc);
     }
 
     [SqlServerFact]

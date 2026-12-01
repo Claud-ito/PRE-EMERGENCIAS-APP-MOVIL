@@ -1,4 +1,4 @@
-﻿
+
 using Univalle.Emergencias.Api.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -37,7 +37,7 @@ public sealed class NotificationsController(
             {
                 x.EventId,
                 x.IncidentId,
-                x.Type,
+                x.Type, x.Message, x.ModuleId,
                 x.RegisteredAtUtc,
                 x.DeliveryStatus,
                 x.DeliveredAtUtc,

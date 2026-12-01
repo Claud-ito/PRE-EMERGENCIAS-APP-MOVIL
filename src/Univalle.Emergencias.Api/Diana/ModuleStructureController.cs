@@ -11,7 +11,7 @@ namespace Univalle.Emergencias.Api.Diana;
 
 public sealed record LeaderEmail([param: Required, EmailAddress, MaxLength(254)] string Email);
 public sealed record StructureInput([param: Required, MaxLength(150)] string ModuleName,
-    [param: Required, MaxLength(150)] string BrigadeName, string[] Floors, string? ModuleCode = null);
+    [param: MaxLength(150)] string? BrigadeName = null, string[]? Floors = null, string? ModuleCode = null, [param: Range(1, 1000)] int? FloorCount = null);
 
 [ApiController, Route("api/v1/structure"), RequirePermission]
 public sealed class ModuleStructureController(AppDbContext db, IAuditTrail audit, IConfiguration config, Contracts.Common.IServerClock clock) : ControllerBase
@@ -28,6 +28,10 @@ public sealed class ModuleStructureController(AppDbContext db, IAuditTrail audit
             user.EmailVerifiedAtUtc != null && ("," + grant.Roles + ",").Contains(",LiderBrigada,")
         select grant;
 
+    private Task<Guid> NewModuleIdAsync(CancellationToken ct) => db.Database.IsSqlServer()
+        ? db.Database.SqlQueryRaw<Guid>("SELECT NEWID() AS [Value]").SingleAsync(ct)
+        : Task.FromResult(Guid.NewGuid());
+
     [HttpPut("authorizations/{code}"), DianaAccess(PermissionCodes.ManageBrigades)]
     public async Task<IActionResult> Authorize(string code, LeaderEmail input, CancellationToken ct)
     {
@@ -42,7 +46,7 @@ public sealed class ModuleStructureController(AppDbContext db, IAuditTrail audit
         var emailRow = await Authorizations(true).SingleOrDefaultAsync(x => x.NormalizedEmail == email, ct);
         if (emailRow?.LeaderModuleCode is { } assigned && assigned != code) return Conflict();
         var module = await db.Set<LocationModule>().SingleOrDefaultAsync(x => x.Code == code, ct);
-        var moduleId = grant?.ModuleId ?? module?.ModuleId ?? Guid.NewGuid();
+        var moduleId = grant?.ModuleId ?? module?.ModuleId ?? await NewModuleIdAsync(ct);
         if (emailRow?.ModuleId is { } linked && linked != moduleId) return Conflict();
         var now = clock.UtcNow;
         if (grant != null && grant != emailRow)
@@ -86,7 +90,7 @@ public sealed class ModuleStructureController(AppDbContext db, IAuditTrail audit
         var module = await db.Set<LocationModule>().SingleOrDefaultAsync(x => x.ModuleId == grant.ModuleId, ct);
         var brigade = await db.Set<Brigade>().AsNoTracking()
             .SingleOrDefaultAsync(x => x.ModuleId == grant.ModuleId, ct);
-        var floors = await db.Set<LocationFloor>().Where(x => x.ModuleId == grant.ModuleId).OrderBy(x => x.Name).ToListAsync(ct);
+        var floors = await db.Set<LocationFloor>().Where(x => x.ModuleId == grant.ModuleId && x.IsActive).OrderBy(x => x.Name).ToListAsync(ct);
         var tasks = await (from result in db.Set<Coordination.SpecialtyResult>()
             join incident in db.Incidents on result.IncidentId equals incident.IncidentId
             where result.ModuleId == grant.ModuleId && incident.Status == Contracts.Incidents.IncidentStatuses.Active
@@ -95,7 +99,7 @@ public sealed class ModuleStructureController(AppDbContext db, IAuditTrail audit
             join team in db.Set<Brigade>() on member.BrigadeId equals team.BrigadeId
             join user in db.Users on member.UserId equals user.UserId into accounts
             from user in accounts.DefaultIfEmpty()
-            where team.ModuleId == grant.ModuleId
+            where team.ModuleId == grant.ModuleId && user != null && user.DeletedAtUtc == null && user.Role == UserRole.Brigadista
             select new { member.UserId, DisplayName = user == null ? "Cuenta eliminada" : user.Username, member.Specialty }).ToListAsync(ct);
         return Ok(new { tasks, members, grant.ModuleId, ModuleCode = grant.LeaderModuleCode ?? "", module, floors,
             brigade = brigade is null ? null : new { brigade.BrigadeId, brigade.Name, leaderUserId = Actor.UserId } });
@@ -108,22 +112,43 @@ public sealed class ModuleStructureController(AppDbContext db, IAuditTrail audit
         var grant = await MyAuthorization(true).SingleOrDefaultAsync(ct);
         if (grant is null) return StatusCode(403);
         if (await db.Set<LocationModule>().AnyAsync(x => x.ModuleId == grant.ModuleId, ct)) return Conflict();
-        var floors = input.Floors?.Select(x => x?.Trim() ?? "").ToArray() ?? [];
+        if (input.FloorCount is < 1 or > 1000) return BadRequest();
+        var floors = input.FloorCount is int count ? Enumerable.Range(1, count).Select(n => n.ToString()).ToArray() : input.Floors?.Select(x => x?.Trim() ?? "").ToArray() ?? [];
         if (floors.Length == 0 || floors.Any(x => x.Length is 0 or > 100) ||
             floors.Distinct(StringComparer.OrdinalIgnoreCase).Count() != floors.Length ||
-            string.IsNullOrWhiteSpace(input.ModuleName) || string.IsNullOrWhiteSpace(input.BrigadeName)) return BadRequest();
-        var code = grant.LeaderModuleCode ?? input.ModuleCode?.Trim().ToUpperInvariant();
+            string.IsNullOrWhiteSpace(input.ModuleName)) return BadRequest();
+        var code = grant.LeaderModuleCode ?? input.ModuleCode?.Trim().ToUpperInvariant() ?? Guid.NewGuid().ToString("N")[..20].ToUpperInvariant();
         if (string.IsNullOrWhiteSpace(code) || code.Length > 30) return BadRequest();
-        var moduleId = grant.ModuleId ?? Guid.NewGuid();
+        var moduleId = grant.ModuleId ?? await NewModuleIdAsync(ct);
         grant.ModuleId = moduleId;
         grant.LeaderModuleCode = code;
         db.Add(new LocationModule { ModuleId = moduleId, Code = code, Name = input.ModuleName.Trim() });
         db.AddRange(floors.Select(name => new LocationFloor { FloorId = Guid.NewGuid(), ModuleId = moduleId, Name = name }));
-        var brigade = new Brigade { BrigadeId = Guid.NewGuid(), ModuleId = moduleId, Name = input.BrigadeName.Trim(), LeaderUserId = Actor.UserId };
+        var brigade = new Brigade { BrigadeId = Guid.NewGuid(), ModuleId = moduleId, Name = input.BrigadeName?.Trim() ?? $"Brigada {code}", LeaderUserId = Actor.UserId };
         db.Add(brigade);
         grant.BrigadeId = brigade.BrigadeId;
         BrigadeAssignmentHistory.Open(db, brigade, Actor.UserId, [], clock.UtcNow);
         var result = await Save("brigade.structure.initialize", moduleId, ct);
+        if (result is NoContentResult) await tx.CommitAsync(ct);
+        return result;
+    }
+
+    [HttpPut("mine/floors/{count:int}")]
+    public async Task<IActionResult> Resize(int count, CancellationToken ct)
+    {
+        if (count is < 1 or > 1000) return BadRequest();
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var grant = await MyAuthorization(true).SingleOrDefaultAsync(ct);
+        if (grant?.BrigadeId == null || grant.ModuleId == null) return StatusCode(403);
+        var floors = await db.Set<LocationFloor>().Where(x => x.ModuleId == grant.ModuleId).ToListAsync(ct);
+        var desired = Enumerable.Range(1, count).Select(n => n.ToString()).ToHashSet();
+        var removed = floors.Where(x => x.IsActive && !desired.Contains(x.Name)).Select(x => x.FloorId).ToList();
+        if (await db.Incidents.AnyAsync(x => removed.Contains(x.FloorId) && x.Status == Contracts.Incidents.IncidentStatuses.Active, ct))
+            return Conflict("Hay un incidente activo en un piso que se intenta retirar.");
+        foreach (var floor in floors) floor.IsActive = desired.Remove(floor.Name);
+        foreach (var name in desired)
+            db.Add(new LocationFloor { FloorId = Guid.NewGuid(), ModuleId = grant.ModuleId.Value, Name = name });
+        var result = await Save("brigade.floors.update", grant.ModuleId.Value, ct);
         if (result is NoContentResult) await tx.CommitAsync(ct);
         return result;
     }

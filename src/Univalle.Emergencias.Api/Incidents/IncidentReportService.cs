@@ -146,7 +146,7 @@ public sealed class IncidentReportService(
                 if (await preferences.AnyAsync(x => x.CoordinatorUserId == coverage.CoordinatorUserId && x.Enabled, cancellationToken))
                 {
                     incident.AutoEnabledAtReport = true;
-                    incident.AutoDueAtUtc = now.UtcDateTime.AddSeconds(120);
+                    incident.AutoDueAtUtc = now.UtcDateTime;
                 }
             }
             db.Incidents.Add(incident);

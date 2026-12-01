@@ -23,7 +23,7 @@ public sealed class InitialAlertDispatcher(
     INotificationSender sender,
     IServerClock clock,
     IAuditTrail audit,
-    ILogger<InitialAlertDispatcher> logger) : IInitialAlertDispatcher
+    ILogger<InitialAlertDispatcher> logger, Coordination.CalloutService? callouts = null) : IInitialAlertDispatcher
 {
     public const int MaxAttempts = 5;
 
@@ -33,6 +33,7 @@ public sealed class InitialAlertDispatcher(
             candidate => candidate.IncidentId == incidentId,
             cancellationToken);
         if (incident?.InitialAlertRecipientUserId is not { } recipientUserId
+            || incident.Status != Contracts.Incidents.IncidentStatuses.Active
             || incident.InitialAlertState is not (InitialAlertStates.Pending or InitialAlertStates.Failed)
             || incident.InitialAlertAttempts >= MaxAttempts)
         {
@@ -98,6 +99,14 @@ public sealed class InitialAlertDispatcher(
                 })),
             cancellationToken);
 
+        if (state == InitialAlertStates.Dispatched && incident.AutoEnabledAtReport && callouts != null)
+        {
+            try { await callouts.RegisterAsync(incidentId, null, cancellationToken); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Se reintentará la convocatoria de {IncidentId}", incidentId);
+            }
+        }
         return state == InitialAlertStates.Dispatched;
     }
 
@@ -167,7 +176,7 @@ public sealed class InitialAlertRetryWorker(
         var dispatcher = scope.ServiceProvider.GetRequiredService<IInitialAlertDispatcher>();
 
         var candidates = await db.Incidents.AsNoTracking()
-            .Where(incident => incident.InitialAlertRecipientUserId != null
+            .Where(incident => incident.Status == IncidentStatuses.Active && incident.InitialAlertRecipientUserId != null
                 && (incident.InitialAlertState == InitialAlertStates.Pending
                     || incident.InitialAlertState == InitialAlertStates.Failed)
                 && incident.InitialAlertAttempts < InitialAlertDispatcher.MaxAttempts)

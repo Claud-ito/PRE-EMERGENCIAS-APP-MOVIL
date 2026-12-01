@@ -26,6 +26,8 @@ public sealed class Incident
     public IncidentType Type { get; set; }
     public string Status { get; set; } = IncidentStatuses.Active;
     public DateTimeOffset OpenedAtUtc { get; set; }
+    public Guid? ClosedByUserId { get; set; }
+    public DateTimeOffset? MailboxClosedAtUtc { get; set; }
     public DateTimeOffset? ClosedAtUtc { get; set; }
 
     /// <summary>Coordinador inicial por turno (JO-01). El relevo aceptado (JO-04) lo actualiza.</summary>

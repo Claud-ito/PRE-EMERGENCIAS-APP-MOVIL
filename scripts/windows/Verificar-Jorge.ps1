@@ -1,4 +1,4 @@
-﻿# Ejecutar en un proceso PowerShell desde el repositorio. Requiere LocalDB, sqlcmd y dotnet-ef.
+# Ejecutar en un proceso PowerShell desde el repositorio. Requiere LocalDB, sqlcmd y dotnet-ef.
 param([int]$Port = 5098, [string]$AndroidSerial, [string]$AdbPath = 'adb')
 if ($AndroidSerial) { . (Join-Path $PSScriptRoot 'Jorge-AndroidEnsayo.ps1') }
 $ErrorActionPreference = 'Stop'
@@ -67,7 +67,7 @@ try {
     $leadToken = $lead.accessToken
     $witness = Login 'testigo.prueba'
     Expect-Denied Get 'notifications/mine' $null 401
-    Expect-Denied Get 'notifications/mine' $witness.accessToken 403
+    $null = Request Get 'notifications/mine' $witness.accessToken $null
     # La confirmación es una precondición de identidad simulada solo en esta BD desechable.
     Expect-Denied Get 'structure/mine' $witness.accessToken 403
     $null = Request Put 'structure/authorizations/JO-TEST' $staffToken @{email='lider@example.test'}
@@ -102,8 +102,8 @@ try {
         Tap-Control (Find-Control 'Cerrar sesión')
         Open-TestInbox 'lider.prueba'
     }
-    $deadline = [datetimeoffset]::Parse($incident.reportedAtUtc).AddSeconds(120)
-    $timeout = $deadline.AddSeconds(20)
+    $opened = [datetimeoffset]::Parse($incident.reportedAtUtc)
+    $timeout = [datetimeoffset]::UtcNow.AddSeconds(20)
     do {
         $alerts = @(Request Get 'notifications/mine' $leadToken $null | Where-Object { $_ })
         if ($alerts.Count) { break }
@@ -112,10 +112,10 @@ try {
     if ($alerts.Count -ne 1 -or $alerts[0].type -ne 'incident.auto' -or $alerts[0].incidentId -ne $incident.incidentId) { throw 'Falta el único aviso AUTO.' }
     if ($AndroidSerial) { Save-VisibleNotice 'Convocatoria AUTO' $incident.incidentId 'JO03-Android-auto.png' }
     $sent = [datetimeoffset]::Parse($alerts[0].registeredAtUtc)
-    if ($sent -lt $deadline) { throw 'AUTO se adelantó al plazo.' }
+    if ($sent -lt $opened -or $sent -gt $opened.AddSeconds(10)) { throw 'AUTO no fue inmediato.' }
     $assigned = @(Request Get 'incidents/assigned' $staffToken $null)
     if ($assigned.incidentId -notcontains $incident.incidentId) { throw 'Cambió el mando del incidente.' }
-    Write-Output "AUTO: sistema -> $($lead.user.userId) @ $sent; demora desde la alerta: $(($sent - $deadline).TotalSeconds + 120) s"
+    Write-Output "AUTO: sistema -> $($lead.user.userId) @ $sent; demora desde la alerta: $(($sent - $opened).TotalSeconds) s"
     Write-Output "Flujo verificado para $($incident.incidentId) con reinicio del proceso."
 } finally {
     if ($process -and !$process.HasExited) { $process.Kill(); $process.WaitForExit() }

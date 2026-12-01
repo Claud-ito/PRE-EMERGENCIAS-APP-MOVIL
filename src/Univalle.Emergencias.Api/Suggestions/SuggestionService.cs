@@ -55,6 +55,7 @@ public sealed class SuggestionService(
         IncidentSnapshot incident, CancellationToken cancellationToken)
     {
         var closedAt = incident.ClosedAtUtc!.Value.ToUniversalTime();
+        var earlyClose = await MailboxCloseAsync(incident.IncidentId, cancellationToken);
         var suggestions = await db.IncidentSuggestions.AsNoTracking()
             .Where(x => x.IncidentId == incident.IncidentId)
             .Select(x => new SuggestionView(
@@ -66,15 +67,20 @@ public sealed class SuggestionService(
         return new SuggestionThreadView(
             incident.IncidentId,
             closedAt,
-            SuggestionWindow.WriteUntilUtc(closedAt),
-            SuggestionWindow.CanWrite(closedAt, clock.UtcNow),
+            earlyClose ?? SuggestionWindow.WriteUntilUtc(closedAt),
+            earlyClose == null && SuggestionWindow.CanWrite(closedAt, clock.UtcNow),
             suggestions);
     }
+
+    private Task<DateTimeOffset?> MailboxCloseAsync(Guid id, CancellationToken ct) =>
+        db.Incidents.Where(x => x.IncidentId == id).Select(x => x.MailboxClosedAtUtc).SingleOrDefaultAsync(ct);
 
     public async Task<SuggestionWriteResult> WriteAsync(
         IncidentSnapshot incident, Guid authorUserId, string text,
         CancellationToken cancellationToken)
     {
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        if (await MailboxCloseAsync(incident.IncidentId, cancellationToken) != null) return new(null, SuggestionErrorCodes.WindowClosed);
         var now = clock.UtcNow.ToUniversalTime();
         if (!SuggestionWindow.CanWrite(incident.ClosedAtUtc!.Value, now))
             return new(null, SuggestionErrorCodes.WindowClosed);
@@ -99,6 +105,7 @@ public sealed class SuggestionService(
             authorUserId, AuditActorKind.User, "suggestion.create",
             "IncidentSuggestion", suggestion.SuggestionId, incident.IncidentId),
             cancellationToken);
+        await tx.CommitAsync(cancellationToken);
         return new(new SuggestionView(
             suggestion.SuggestionId, incident.IncidentId, authorUserId,
             author.Username, text, now), null);

@@ -65,9 +65,9 @@ public sealed class IncidentFinalReportService(AppDbContext db, IServerClock clo
         var closed = await db.Incidents.AsNoTracking()
             .Where(x => x.Status == IncidentStatuses.Closed && x.ClosedAtUtc != null
                 && !db.IncidentFinalReports.Any(r => r.IncidentId == x.IncidentId))
-            .Select(x => new { x.IncidentId, x.ClosedAtUtc })
+            .Select(x => new { x.IncidentId, x.ClosedAtUtc, x.MailboxClosedAtUtc })
             .ToListAsync(ct);
-        var due = closed.Where(x => x.ClosedAtUtc!.Value + IncidentFinalReportRules.CreateAfterClosure <= now).ToList();
+        var due = closed.Where(x => x.MailboxClosedAtUtc.HasValue || x.ClosedAtUtc!.Value + IncidentFinalReportRules.CreateAfterClosure <= now).ToList();
         var created = 0;
         foreach (var incident in due)
         {

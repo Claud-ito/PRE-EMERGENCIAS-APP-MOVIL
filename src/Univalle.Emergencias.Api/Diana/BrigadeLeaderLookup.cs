@@ -32,7 +32,7 @@ public sealed class BrigadeLeaderLookup(AppDbContext db) : IBrigadeLeaderLookup
         var members = await (from member in db.Set<BrigadeMembership>()
             join user in db.Users on member.UserId equals user.UserId
             where member.BrigadeId == leader.BrigadeId && user.DeletedAtUtc == null &&
-                (user.Role == Contracts.Identity.UserRole.LiderBrigada || user.Role == Contracts.Identity.UserRole.Brigadista)
+                user.Role == Contracts.Identity.UserRole.Brigadista
             select new BrigadeMember(member.UserId, member.Specialty)).ToArrayAsync(ct);
         return new(leader.UserId, leader.BrigadeId, moduleId, members);
     }

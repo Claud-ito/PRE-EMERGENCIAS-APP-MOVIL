@@ -13,6 +13,7 @@ public sealed class Callout
 {
     public Guid ModuleId { get; set; }
     public Guid BrigadeId { get; set; }
+    public DateTimeOffset? MembersNotifiedAtUtc { get; set; }
     public Guid? ResponsibleUserId { get; set; }
     public Guid IncidentId { get; set; }
     public Guid? SenderUserId { get; set; }
