@@ -24,6 +24,7 @@ public sealed class UsersPage : ContentPage
     private readonly Picker _status = new() { Title = "Estado" };
     private readonly Picker _role = new() { Title = "Rol" };
     private readonly SearchBar _email = new() { Placeholder = "Buscar por correo" };
+    private readonly Button _deleteAll = new() { Text = "Eliminar Todos" };
     private readonly Label _message = new();
     private readonly VerticalStackLayout _list = new() { Spacing = 8 };
     private readonly Entry _authorizedEmail = new() { Placeholder = "Correo institucional autorizado", Keyboard = Keyboard.Email };
@@ -56,6 +57,7 @@ public sealed class UsersPage : ContentPage
             ? _allBrigades.Where(x => x.ModuleId == module.ModuleId).ToList() : _allBrigades;
         var refresh = new Button { Text = "Actualizar lista" };
         refresh.Clicked += async (_, _) => await RefreshAsync();
+        _deleteAll.Clicked += async (_, _) => await DeleteFilteredAsync();
         Content = new ScrollView
         {
             Content = new VerticalStackLayout
@@ -66,7 +68,7 @@ public sealed class UsersPage : ContentPage
                 {
                     new Label { Text = "Gestión de cuentas", FontSize = 24, FontAttributes = FontAttributes.Bold },
                     new Label { Text = "Solo se eliminan cuentas que su titular marcó como Inactivas." },
-                    _status, _role, _email, refresh, _message, _list
+                    _status, _role, _email, refresh, _deleteAll, _message, _list
                     , new Label { Text = "Correos administrativos autorizados", FontSize = 20, FontAttributes = FontAttributes.Bold },
                     new Label { Text = "SySO y Mantenimiento autorizan aquí los correos y vínculos antes del registro." },
                     _authorizedEmail, _authorizedRows, _module, _brigade,
@@ -87,10 +89,7 @@ public sealed class UsersPage : ContentPage
     {
         try
         {
-            var users = await _api.ListAsync(
-                (UserStatusFilter)Math.Max(0, _status.SelectedIndex),
-                Roles[Math.Max(0, _role.SelectedIndex)].Role,
-                _email.Text);
+            var users = await ListFilteredAsync();
             _list.Clear();
             foreach (var user in users)
             {
@@ -154,6 +153,54 @@ public sealed class UsersPage : ContentPage
         _brigade.SelectedItem = (_brigade.ItemsSource as System.Collections.IEnumerable)?.Cast<object>().OfType<BrigadeView>().FirstOrDefault(x => x.BrigadeId == item.BrigadeId);
     }
     private void ClearAuthorized() { _editingAuthorizedId = null; _authorizedEmail.Text = string.Empty; foreach (var check in _authorizedRoles.Values) check.IsChecked = false; _module.SelectedItem = _brigade.SelectedItem = null; }
+
+    private Task<IReadOnlyList<UserView>> ListFilteredAsync() => _api.ListAsync(
+        (UserStatusFilter)Math.Max(0, _status.SelectedIndex),
+        Roles[Math.Max(0, _role.SelectedIndex)].Role, _email.Text);
+
+    private async Task DeleteFilteredAsync()
+    {
+        _deleteAll.IsEnabled = false;
+        try
+        {
+            var users = await ListFilteredAsync();
+            var inactive = users.Where(user => !user.IsActive).ToArray();
+            var activeCount = users.Count - inactive.Length;
+            if (inactive.Length == 0)
+            {
+                await DisplayAlertAsync("Eliminar Todos",
+                    $"El filtro muestra 0 cuentas inactivas y {activeCount} activas.", "Aceptar");
+                return;
+            }
+
+            if (!await DisplayAlertAsync("Eliminar Todos",
+                $"Se eliminarán {inactive.Length} cuentas inactivas del filtro. Cuentas activas protegidas: {activeCount}.",
+                "Eliminar cuentas inactivas", "Cancelar")) return;
+
+            var deleted = 0;
+            foreach (var user in inactive)
+            {
+                try
+                {
+                    await _api.DeleteAsync(user.UserId);
+                    deleted++;
+                }
+                catch (InvalidOperationException) { }
+                catch (HttpRequestException) { break; }
+            }
+
+            await RefreshAsync();
+            _message.Text = $"Cuentas eliminadas: {deleted} de {inactive.Length}.";
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException)
+        {
+            _message.Text = ex.Message;
+        }
+        finally
+        {
+            _deleteAll.IsEnabled = true;
+        }
+    }
 
     private async Task DeleteAsync(UserView user)
     {

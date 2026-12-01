@@ -1,5 +1,6 @@
 using Univalle.Emergencias.Contracts.Diana;
 using Univalle.Emergencias.Contracts.Identity;
+using Univalle.Emergencias.Contracts.Locations;
 
 namespace PRE_EMERGENCIAS_APP_MOVIL.Diana;
 
@@ -15,10 +16,12 @@ public sealed class ContactsPage : DianaPage
     private readonly Label formTitle = new() { FontAttributes = FontAttributes.Bold };
     private readonly Button cancelEdit;
     private readonly VerticalStackLayout rows = new() { Spacing = 10 };
+    private readonly VerticalStackLayout moduleRows = new() { Spacing = 10 };
     private SupportContactView? selected;
 
-    public ContactsPage(DianaApiClient api, IDianaMobileSession session) : base(api, session, "Contactos de apoyo", PermissionCodes.ManageSupportContacts) {
+    public ContactsPage(DianaApiClient api, IDianaMobileSession session) : base(api, session, "Contactos y Módulos", PermissionCodes.ManageSupportContacts) {
         cancelEdit = Action("Cancelar edición", () => { Reset(); return Task.CompletedTask; });
+        Form.Add(Heading("Contactos"));
         Form.Add(rows);
         Form.Add(Heading("Agregar o editar"));
         Form.Add(formTitle); Form.Add(name); Form.Add(kind); Form.Add(phone);
@@ -30,6 +33,8 @@ public sealed class ContactsPage : DianaPage
             Reset(); await LoadAsync(); Status.Text = editing ? "Contacto actualizado." : "Contacto agregado.";
         }));
         Form.Add(cancelEdit);
+        Form.Add(Heading("Módulos"));
+        Form.Add(moduleRows);
         Reset();
     }
 
@@ -49,6 +54,30 @@ public sealed class ContactsPage : DianaPage
         rows.Clear();
         foreach (var row in contacts) rows.Add(BuildRow(row));
         if (contacts.Count == 0) rows.Add(new Label { Text = "No hay contactos registrados." });
+        await LoadModulesAsync();
+    }
+
+    private async Task LoadModulesAsync()
+    {
+        moduleRows.Clear();
+        var modules = await Api.GetAsync<List<ModuleLocation>>("locations/modules");
+        var assignments = await Task.WhenAll(modules.Select(module =>
+            Api.GetAsync<ModuleBrigadeStatus>($"brigades/modules/{module.ModuleId}/leader")));
+
+        foreach (var (module, assignment) in modules.Zip(assignments))
+        {
+            var team = assignment.Leader;
+            var card = new VerticalStackLayout { Spacing = 5 };
+            card.Add(Heading(module.Name));
+            card.Add(new Label { Text = team is null ? "Sin líder asignado." : $"Líder: {team.LeaderName}" });
+            var members = team?.Members.Where(member => member.UserId != team.LeaderUserId).ToArray() ?? [];
+            if (members.Length == 0) card.Add(new Label { Text = "Sin brigadistas asignados." });
+            foreach (var member in members)
+                card.Add(new Label { Text = $"{member.DisplayName} · {member.Specialty}" });
+            moduleRows.Add(new Border { Padding = 12, Content = card });
+        }
+
+        if (modules.Count == 0) moduleRows.Add(new Label { Text = "No hay módulos registrados." });
     }
 
     private Border BuildRow(SupportContactView row) {

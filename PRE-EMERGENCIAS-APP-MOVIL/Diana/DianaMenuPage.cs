@@ -13,9 +13,7 @@ public sealed class DianaMenuPage : ContentPage
         var user = await session.GetCurrentAsync();
         if (user is null || !user.IsActive) { menu.Add(new Label { Text = "Inicia sesión con una cuenta activa para continuar." }); return; }
         if (user.Role is UserRole.SySO or UserRole.Mantenimiento) {
-            Add(user, PermissionCodes.ManageLocations, "Módulos y pisos", "diana-locations");
-            Add(user, PermissionCodes.ManageBrigades, "Brigadas y líderes", "diana-brigades");
-            Add(user, PermissionCodes.ManageSupportContacts, "Contactos de apoyo", "diana-contacts");
+            Add(user, PermissionCodes.ManageSupportContacts, "Contactos y Módulos", "diana-contacts");
         }
         if (user.Role == UserRole.LiderBrigada) Add(user, PermissionCodes.ReceiveNotifications, "Mi brigada", "leader-structure");
         if (user.Role == UserRole.Medico) Add(user, PermissionCodes.RecordInjury, "Registro de accidentados", "diana-injuries");
