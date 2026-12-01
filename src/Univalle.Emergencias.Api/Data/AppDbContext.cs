@@ -47,6 +47,19 @@ public sealed class AppDbContext(
         Set<AuthorizedEmail>();
 
     // V5 - ALEJANDRO: informe final del incidente (RF21)
+    public DbSet<Suggestions.SuggestionMailboxClosure> SuggestionMailboxClosures =>
+        Set<Suggestions.SuggestionMailboxClosure>();
+
+    // SPRINT 3 - ALEJANDRO: derivaciones (RF14) y ubicación (RF18)
+    public DbSet<Medical.MedicalReferral> MedicalReferrals =>
+        Set<Medical.MedicalReferral>();
+
+    public DbSet<Locations.LiveLocation> LiveLocations =>
+        Set<Locations.LiveLocation>();
+
+    public DbSet<Locations.LocationTrackingSettings> LocationTrackingSettings =>
+        Set<Locations.LocationTrackingSettings>();
+
     public DbSet<Reports.IncidentFinalReport> IncidentFinalReports =>
         Set<Reports.IncidentFinalReport>();
 
@@ -71,6 +84,9 @@ public sealed class AppDbContext(
     public DbSet<Coordination.Callout> Callouts => Set<Coordination.Callout>();
     public DbSet<Coordination.Handoff> Handoffs => Set<Coordination.Handoff>();
 
+    public DbSet<Coordination.OperationalEntry> OperationalEntries => Set<Coordination.OperationalEntry>();
+    public DbSet<Diana.ResponderProfile> ResponderProfiles => Set<Diana.ResponderProfile>();
+
     // JO-02: Notificaciones persistentes
     public DbSet<NotificationEntry> NotificationEntries =>
         Set<NotificationEntry>();
@@ -82,6 +98,12 @@ public sealed class AppDbContext(
     protected override void OnModelCreating(
         ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<Coordination.OperationalEntry>().HasOne<Incident>().WithMany()
+            .HasForeignKey(x => x.IncidentId).OnDelete(DeleteBehavior.Restrict);
+        modelBuilder.Entity<Coordination.Callout>().HasKey(x => new { x.IncidentId, x.ModuleId });
+        modelBuilder.Entity<Coordination.SpecialtyResult>().HasKey(x => new { x.IncidentId, x.ModuleId, x.Specialty });
+        modelBuilder.Entity<Coordination.SpecialtyResult>().HasOne<Coordination.Callout>().WithMany()
+            .HasForeignKey(x => new { x.IncidentId, x.ModuleId }).OnDelete(DeleteBehavior.Restrict);
         modelBuilder.Entity<Coordination.Handoff>().HasIndex(x => x.IncidentId)
             .IsUnique().HasFilter("[AcceptedAtUtc] IS NULL");
         modelBuilder.Entity<Incident>().HasIndex(x => x.AutoDueAtUtc)

@@ -9,6 +9,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Univalle.Emergencias.Api.Data;
@@ -40,18 +41,16 @@ public sealed class DianaIdentityIntegrationTests
         await using var f = await DianaIdentityHost.StartAsync();
         foreach (var role in Enum.GetValues<UserRole>()) {
             await f.SignInAsync(role);
-            using var response = await f.Http.PostAsJsonAsync("api/v1/locations/modules",
-                new ModuleInput(role.ToString(), "Módulo " + role), DianaIdentityHost.Json);
+            using var response = await f.Http.GetAsync("api/v1/locations/modules");
             if (role is not (UserRole.SySO or UserRole.Mantenimiento)) {
                 Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
-                Assert.Equal(HttpStatusCode.Forbidden,
-                    (await f.Http.GetAsync("api/v1/brigades/users")).StatusCode);
-                Assert.Equal(HttpStatusCode.Forbidden,
-                    (await f.Http.GetAsync("api/v1/support-contacts")).StatusCode);
+                Assert.Equal(HttpStatusCode.Forbidden, (await f.Http.GetAsync("api/v1/brigades/users")).StatusCode);
+                Assert.Equal(HttpStatusCode.Forbidden, (await f.Http.GetAsync("api/v1/support-contacts")).StatusCode);
                 continue;
             }
-            var module = await f.ReadAsync<ModuleLocation>(response);
-            var floor = await f.PostAsync<FloorLocation>($"api/v1/locations/modules/{module.ModuleId}/floors", new FloorInput("Planta baja"));
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var (module, floor, _) = await f.StructureAsync(role.ToString(), role.ToString());
+            await f.SignInAsync(role);
             var contact = await f.PostAsync<SupportContactView>("api/v1/support-contacts",
                 new SupportContactInput("Consultorio " + role, SupportContactKind.Consultorio, "1234567"));
             Assert.Equal(HttpStatusCode.NoContent,
@@ -60,10 +59,8 @@ public sealed class DianaIdentityIntegrationTests
                 (await f.Http.DeleteAsync($"api/v1/support-contacts/{contact.ContactId}")).StatusCode);
             Assert.Contains(await f.GetAsync<SupportContactView[]>("api/v1/support-contacts?includeInactive=true"),
                 x => x.ContactId == contact.ContactId && !x.IsActive);
-            Assert.Equal(HttpStatusCode.Conflict,
+            Assert.Equal(HttpStatusCode.MethodNotAllowed,
                 (await f.Http.PostAsJsonAsync("api/v1/locations/modules", new ModuleInput(module.Code, "Duplicado"), DianaIdentityHost.Json)).StatusCode);
-            Assert.Equal(HttpStatusCode.BadRequest,
-                (await f.Http.PostAsJsonAsync("api/v1/locations/modules", new ModuleInput("", "Inválido"), DianaIdentityHost.Json)).StatusCode);
         }
     }
 
@@ -77,22 +74,35 @@ public sealed class DianaIdentityIntegrationTests
     private static async Task VerifyBrigadesAsync(DianaIdentityHost f)
     {
         await f.SignInAsync(UserRole.SySO);
-        var moduleA = await f.PostAsync<ModuleLocation>("api/v1/locations/modules", new ModuleInput("A", "Módulo A"));
-        var moduleB = await f.PostAsync<ModuleLocation>("api/v1/locations/modules", new ModuleInput("B", "Módulo B"));
         var leader = await f.AddUserAsync("lider.nuevo", UserRole.LiderBrigada);
-        var member = f.Users[UserRole.Brigadista];
+        var responder = await f.AddUserAsync("brigadista.verificado", UserRole.Brigadista);
+        var member = responder.UserId;
         var directory = await f.GetAsync<BrigadeUser[]>("api/v1/brigades/users");
         Assert.Contains(directory, u => u.UserId == leader.UserId);
         Assert.DoesNotContain(directory, u => u.UserId == f.Users[UserRole.Medico]);
-        var input = new BrigadeInput("Brigada integrada", leader.UserId,
-            [new(leader.UserId, "Primeros auxilios"), new(member, "Evacuación")], [moduleA.ModuleId, moduleB.ModuleId]);
-        var brigade = await f.PostAsync<BrigadeView>("api/v1/brigades", input);
-        foreach (var module in new[] { moduleA, moduleB }) {
-            var status = await f.GetAsync<ModuleBrigadeStatus>($"api/v1/brigades/modules/{module.ModuleId}/leader");
-            Assert.Equal(leader.UserId, status.Leader!.LeaderUserId);
-            Assert.Equal(leader.Username, status.Leader.LeaderName);
-            Assert.Contains(status.Leader.Members, m => m.UserId == member && m.Specialty == "Evacuación");
-        }
+        var (moduleA, _, brigade) = await f.StructureAsync("A", "Módulo A", leader.Email);
+        var input = new BrigadeMemberInput[] { new(member, "Evacuación") };
+        Assert.Equal(HttpStatusCode.Forbidden,(await f.Http.PutAsJsonAsync($"api/v1/brigades/{brigade}/members", input)).StatusCode);
+        await f.SignInAsync(responder.Email);
+        Assert.Equal(HttpStatusCode.NoContent, (await f.Http.PutAsJsonAsync("api/v1/structure/responder/mine", new ResponderChoice(null, "Evacuación"))).StatusCode);
+        await f.SignInAsync(leader.Email);
+        Assert.Equal(HttpStatusCode.NoContent, (await f.Http.PutAsync($"api/v1/structure/mine/members/{member}", null)).StatusCode);
+        var roster = await f.GetAsync<JsonElement>("api/v1/structure/mine");
+        Assert.Equal(member, roster.GetProperty("members")[0].GetProperty("userId").GetGuid());
+        Assert.Equal(HttpStatusCode.NoContent, (await f.Http.DeleteAsync($"api/v1/structure/mine/members/{member}")).StatusCode);
+        var available = await f.GetAsync<JsonElement>("api/v1/structure/mine/available?search=verificado");
+        Assert.Equal(member, available[0].GetProperty("userId").GetGuid());
+        Assert.Equal(HttpStatusCode.NoContent, (await f.Http.PutAsync($"api/v1/structure/mine/members/{member}", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await f.Http.PutAsync("api/v1/structure/mine/floors/5", null)).StatusCode);
+        Assert.Equal(5, (await f.GetAsync<JsonElement>("api/v1/structure/mine")).GetProperty("floors").GetArrayLength());
+        await f.SignInAsync(responder.Email);
+        var assigned = await f.GetAsync<JsonElement>("api/v1/structure/responder/mine");
+        Assert.Equal(moduleA.ModuleId, assigned.GetProperty("assignment").GetProperty("moduleId").GetGuid());
+        await f.SignInAsync(UserRole.SySO);
+        var status = await f.GetAsync<ModuleBrigadeStatus>($"api/v1/brigades/modules/{moduleA.ModuleId}/leader");
+        Assert.Equal(leader.UserId,status.Leader!.LeaderUserId);
+        Assert.Equal(leader.Username,status.Leader.LeaderName);
+        Assert.Contains(status.Leader.Members, m => m.UserId == member && m.Specialty == "Evacuación");
         // RF03 V5: Activa/Inactiva no cambia la brigada; solo se elimina una cuenta Inactiva.
         Assert.Equal(HttpStatusCode.Conflict, (await f.Http.DeleteAsync($"api/v1/users/{leader.UserId}")).StatusCode);
         await f.SignInAsync(leader.Email);
@@ -102,11 +112,11 @@ public sealed class DianaIdentityIntegrationTests
         Assert.Equal(HttpStatusCode.NoContent, (await f.Http.DeleteAsync($"api/v1/users/{leader.UserId}")).StatusCode);
         Assert.DoesNotContain(await f.GetAsync<BrigadeUser[]>("api/v1/brigades/users"), u => u.UserId == leader.UserId);
         Assert.Null((await f.GetAsync<ModuleBrigadeStatus>($"api/v1/brigades/modules/{moduleA.ModuleId}/leader")).Leader);
-        Assert.Equal(HttpStatusCode.BadRequest,
-            (await f.Http.PutAsJsonAsync($"api/v1/brigades/{brigade.BrigadeId}", input, DianaIdentityHost.Json)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await f.Http.PutAsJsonAsync($"api/v1/brigades/{brigade}/members", new BrigadeMemberInput[] {new(leader.UserId, "Evacuación")}, DianaIdentityHost.Json)).StatusCode);
         await using var scope = f.App.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        Assert.Equal(2, await db.Set<BrigadeModuleAssignment>().CountAsync());
+        Assert.Equal(4, await db.Set<BrigadeModuleAssignment>().CountAsync());
         Assert.Equal(leader.UserId, (await db.Set<Brigade>().SingleAsync()).LeaderUserId);
     }
 
@@ -120,8 +130,7 @@ public sealed class DianaIdentityIntegrationTests
     private static async Task VerifyInjuriesAsync(DianaIdentityHost f)
     {
         await f.SignInAsync(UserRole.SySO);
-        var module = await f.PostAsync<ModuleLocation>("api/v1/locations/modules", new ModuleInput("MED", "Atención"));
-        var floor = await f.PostAsync<FloorLocation>($"api/v1/locations/modules/{module.ModuleId}/floors", new FloorInput("Piso 1"));
+        var (module, floor, _) = await f.StructureAsync("MED", "Atención");
         var incident = Guid.NewGuid();
         await using (var scope = f.App.Services.CreateAsyncScope()) {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -196,8 +205,7 @@ public sealed class DianaIdentityIntegrationTests
     private static async Task VerifyFinalReportAsync(DianaIdentityHost f)
     {
         await f.SignInAsync(UserRole.SySO);
-        var module = await f.PostAsync<ModuleLocation>("api/v1/locations/modules", new ModuleInput("INF", "Informe"));
-        var floor = await f.PostAsync<FloorLocation>($"api/v1/locations/modules/{module.ModuleId}/floors", new FloorInput("Planta baja"));
+        var (module, floor, _) = await f.StructureAsync("INF", "Informe", floorName: "Planta baja");
         var incident = Guid.NewGuid();
         var closedAt = f.Clock.UtcNow;
         await using (var scope = f.App.Services.CreateAsyncScope()) {
@@ -333,6 +341,7 @@ internal sealed class DianaIdentityHost : IAsyncDisposable
         var clock = new BrigadeClock(); builder.Services.AddSingleton<IServerClock>(clock);
         foreach (var (value, i) in new[] { "Primeros auxilios", "Evacuación", "Extinción de fuegos" }.Select((v, i) => (v, i)))
             builder.Configuration[$"Diana:BrigadeSpecialties:{i}"] = value;
+        builder.Configuration["Registration:InstitutionalEmailDomains:0"] = "example.test";
         var app = builder.Build(); app.UseRouting();
 #pragma warning disable ASP0014 // Transporte MVC en memoria sin sockets.
         app.UseEndpoints(e => e.MapControllers());
@@ -350,6 +359,19 @@ internal sealed class DianaIdentityHost : IAsyncDisposable
             PasswordCredentials.Set(user, Password); db.Users.Add(user);
         }
         await db.SaveChangesAsync(); return host;
+    }
+    internal async Task<(ModuleLocation Module, FloorLocation Floor, Guid Brigade)> StructureAsync(string code, string name, string? email = null, string floorName = "Piso 1")
+    {
+        var admin = Http.DefaultRequestHeaders.Authorization;
+        email ??= (await AddUserAsync("lider." + code, UserRole.LiderBrigada)).Email;
+        Assert.Equal(HttpStatusCode.NoContent,(await Http.PutAsJsonAsync("api/v1/structure/authorizations/" + code, new LeaderEmail(email))).StatusCode);
+        await SignInAsync(email);
+        using var response = await Http.PostAsJsonAsync("api/v1/structure/mine", new StructureInput(name, "Brigada " + code, [floorName]));
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        var mine = await GetAsync<JsonElement>("api/v1/structure/mine");
+        Http.DefaultRequestHeaders.Authorization = admin;
+        return (mine.GetProperty("module").Deserialize<ModuleLocation>(Json)!, mine.GetProperty("floors")[0].Deserialize<FloorLocation>(Json)!,
+            mine.GetProperty("brigade").GetProperty("brigadeId").GetGuid());
     }
     internal Task SignInAsync(UserRole role) => SignInAsync(role + "@example.test");
     internal async Task SignInAsync(string email) {
@@ -416,5 +438,15 @@ internal sealed class IdentityPipelineHandler(RequestDelegate pipeline, IService
             if (context.Response.ContentType is not null) response.Content.Headers.TryAddWithoutValidation("Content-Type", context.Response.ContentType);
             return response;
         } finally { accessor.HttpContext = null; }
+    }
+}
+
+public sealed class BrigadeSqliteModelCustomizer(ModelCustomizerDependencies dependencies) : ModelCustomizer(dependencies)
+{
+    public override void Customize(ModelBuilder builder, DbContext context) {
+        base.Customize(builder, context);
+        foreach (var property in builder.Model.GetEntityTypes().SelectMany(e => e.GetProperties()))
+            if ((Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType) == typeof(DateTimeOffset))
+                property.SetValueConverter(new DateTimeOffsetToBinaryConverter());
     }
 }

@@ -39,7 +39,7 @@ public sealed class TurnPage : ContentPage
         form.Add(status);
         form.Add(new Label { Text = "Modo AUTO", FontAttributes = FontAttributes.Bold, FontSize = 17 });
         form.Add(new HorizontalStackLayout { Spacing = 12, Children = { auto, autoLabel } });
-        form.Add(new Label { Text = "Encendido: en tus incidentes nuevos, si no registras la convocatoria en 120 s, el sistema avisa al líder. Apagarlo cancela los plazos pendientes.", FontSize = 12 });
+        form.Add(new Label { Text = "Encendido: en tus incidentes nuevos, si no registras la convocatoria en 120 s, el sistema avisa al líder. El cambio de AUTO se aplica a los nuevos incidentes.", FontSize = 12 });
         auto.Toggled += async (_, e) =>
         {
             if (showingAuto) return;
@@ -60,7 +60,6 @@ public sealed class TurnPage : ContentPage
         form.Add(end);
         ActionButton("Crear turno semanal para este día", () => Change(HttpMethod.Post, "turns", Schedule()));
         ActionButton("Actualizar horario seleccionado", () => Change(HttpMethod.Put, OwnSchedule(), Schedule()));
-        ActionButton("Desactivar horario seleccionado", () => Change(HttpMethod.Delete, OwnSchedule()));
         form.Add(exceptionLabel);
         ActionButton("Guardar ausencia en esta fecha", () => SaveException(false));
         ActionButton("Guardar horario especial en esta fecha", () => SaveException(true));

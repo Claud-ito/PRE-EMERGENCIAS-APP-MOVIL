@@ -29,6 +29,8 @@ public partial class CoordinatedIncidentsPage : ContentPage
     private List<InboxItem> _alerts = [];
     private List<HandoffView> _handoffs = [];
     private List<CoordinatorOption> _coordinators = [];
+    private List<Univalle.Emergencias.Contracts.Locations.ModuleLocation> _modules = [];
+    private List<CalloutView> _calls = [];
     private List<IncidentFinalReportCard> _finalReports = [];
     private Guid? _coordinatorsFor;
     private string? _renderedSignature;
@@ -133,6 +135,8 @@ public partial class CoordinatedIncidentsPage : ContentPage
                 return;
             }
 
+            var calls = await _coordination.GetAsync<List<CalloutView>>("coordination/callouts?activeOnly=true", timeout.Token);
+            var modules = await _coordination.GetAsync<List<Univalle.Emergencias.Contracts.Locations.ModuleLocation>>("locations/modules", timeout.Token);
             var alerts = await _coordination.GetAsync<List<InboxItem>>("notifications/mine", timeout.Token);
             var handoffs = await _coordination.GetAsync<List<HandoffView>>("coordination/handoffs", timeout.Token);
             var finalReports = await _coordination.GetAsync<List<IncidentFinalReportCard>>("incident-reports", timeout.Token);
@@ -143,6 +147,8 @@ public partial class CoordinatedIncidentsPage : ContentPage
             }
 
             if (user != _session.CurrentUser?.UserId) return;
+            _calls = calls;
+            _modules = modules;
             _incidents = result.Value!;
             _alerts = alerts.Where(x => x.Type == IncidentNotificationTypes.InitialAlert).ToList();
             _handoffs = handoffs;
@@ -170,6 +176,8 @@ public partial class CoordinatedIncidentsPage : ContentPage
     {
         var signature = string.Join("|", _incidents.Select(x =>
                 $"{x.IncidentId}:{x.ReportCount}:{x.CalloutAtUtc}:{x.AutoDueAtUtc}:{Unread(x) is not null}:{NewReports(x)}:{_expanded.Contains(x.IncidentId)}"))
+            + "#" + string.Join("|", _calls.Select(x => $"{x.IncidentId}:{x.ModuleId}"))
+            + "#" + string.Join("|", _modules.Select(x => $"{x.ModuleId}:{x.Name}"))
             + "#" + string.Join("|", _handoffs.Select(x => $"{x.Id}:{x.AcceptedAtUtc}"))
             + "#" + string.Join("|", _finalReports.Select(x => $"{x.ReportId}:{x.UpdatedAtUtc}:{x.HasManualContent}"));
         StatusLabel.Text = _incidents.Count == 0
@@ -203,7 +211,10 @@ public partial class CoordinatedIncidentsPage : ContentPage
         edit.Clicked += async (_, _) => await EditFinalReportAsync(edit, card);
         var download = new Button { Text = "Descargar PDF" };
         download.Clicked += async (_, _) => await DownloadFinalReportAsync(download, card);
+        var medical = new Button { Text = "Ver fichas médicas" };
+        medical.Clicked += async (_, _) => await ShowMedicalSummariesAsync(medical, card);
         body.Add(edit); body.Add(download);
+        body.Add(medical);
         return new Border { Padding = 14, Content = body };
     }
 
@@ -254,10 +265,11 @@ public partial class CoordinatedIncidentsPage : ContentPage
             {
                 "## DATOS DEL INCIDENTE",
                 $"N.º {report.ReportId}",
+                $"Identificador del incidente: {report.IncidentId}",
                 report.InstitutionalContext,
                 $"Sitio: {report.ModuleName} · {report.FloorName}",
                 $"Fecha y hora del incidente: {report.IncidentOpenedAtUtc.ToOffset(Bolivia):dd/MM/yyyy HH:mm}",
-                $"Fecha y hora del informe: {report.GeneratedAtUtc.ToOffset(Bolivia):dd/MM/yyyy HH:mm}",
+                $"Fecha y hora del informe: {report.CreatedAtUtc.ToOffset(Bolivia):dd/MM/yyyy HH:mm}",
                 "## NATURALEZA Y PERSONAS ATENDIDAS",
                 $"Tipo de incidente: {report.IncidentType}"
             };
@@ -276,6 +288,58 @@ public partial class CoordinatedIncidentsPage : ContentPage
             }
             lines.Add($"16. Reportado por: {report.ReportedByUsername ?? "Usuario histórico"}");
             await PrintablePdf.ShareAsync("Informe_incidente", lines, incidentForm: true);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException) { MessageLabel.Text = ex.Message; }
+        finally { button.IsEnabled = true; }
+    }
+
+    private async Task ShowMedicalSummariesAsync(Button button, IncidentFinalReportCard card)
+    {
+        button.IsEnabled = false;
+        try
+        {
+            var report = await _coordination.GetAsync<IncidentFinalReportView>($"incident-reports/{card.ReportId}");
+            var rows = new VerticalStackLayout { Padding = 20, Spacing = 12 };
+            var status = new Label();
+            if (report.InvolvedPersons.Count == 0)
+                rows.Add(new Label { Text = "Este incidente no tiene fichas médicas registradas." });
+
+            foreach (var person in report.InvolvedPersons)
+            {
+                var damage = person.DamageLevel == Univalle.Emergencias.Contracts.Medical.InjuryDamageLevel.MedioGrave
+                    ? "Medio grave" : person.DamageLevel.ToString();
+                string[] lines =
+                [
+                    $"Nombre: {person.PatientName}",
+                    $"Edad: {person.Age}",
+                    $"Nivel de daño: {damage}",
+                    $"Lesión: {person.Injury}",
+                    $"Tipo de atención: {person.CareType}"
+                ];
+                var download = new Button { Text = "Descargar ficha PDF" };
+                download.Clicked += async (_, _) =>
+                {
+                    download.IsEnabled = false;
+                    status.Text = string.Empty;
+                    try { await PrintablePdf.ShareAsync($"Ficha_medica_{person.InjuryRecordId}", ["FICHA MÉDICA - UNIVALLE", .. lines]); }
+                    catch (Exception ex) when (ex is IOException or InvalidOperationException) { status.Text = ex.Message; }
+                    finally { download.IsEnabled = true; }
+                };
+                var summary = new VerticalStackLayout { Spacing = 8 };
+                summary.Add(new Label { Text = string.Join("\n", lines) });
+                summary.Add(download);
+                rows.Add(new Border { Padding = 14, Content = summary });
+            }
+
+            var close = new Button { Text = "Cerrar" };
+            close.Clicked += async (_, _) => await Navigation.PopModalAsync();
+            rows.Add(status);
+            rows.Add(close);
+            await Navigation.PushModalAsync(new ContentPage
+            {
+                Title = "Fichas médicas del incidente",
+                Content = new ScrollView { Content = rows }
+            });
         }
         catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException) { MessageLabel.Text = ex.Message; }
         finally { button.IsEnabled = true; }
@@ -354,7 +418,7 @@ public partial class CoordinatedIncidentsPage : ContentPage
         // RF09: convocatoria asociada a este caso; queda deshabilitada una vez registrada.
         var callout = new Button
         {
-            Text = incident.CalloutAtUtc is null ? "Registrar convocatoria ya realizada al líder" : "Convocatoria registrada ✓",
+            Text = incident.CalloutAtUtc is null ? "Convocar a la brigada" : "Convocatoria registrada ✓",
             IsEnabled = incident.CalloutAtUtc is null
         };
         callout.Clicked += async (_, _) => await ActAsync(callout,
@@ -362,6 +426,18 @@ public partial class CoordinatedIncidentsPage : ContentPage
             "Convocatoria registrada.",
             "No se pudo registrar: ya existe una convocatoria o el módulo no tiene un líder de brigada asignado.");
         content.Children.Add(callout);
+        if (expanded && incident.CalloutAtUtc.HasValue)
+        {
+            foreach (var module in _modules.Where(x => x.ModuleId != incident.ModuleId))
+            {
+                var sent = _calls.Any(x => x.IncidentId == incident.IncidentId && x.ModuleId == module.ModuleId);
+                var extend = new Button { Text = (sent ? "Convocada · " : "Ampliar a ") + module.Name, IsEnabled = !sent };
+                extend.Clicked += async (_, _) => await ActAsync(extend,
+                    () => _coordination.ChangeAsync(HttpMethod.Post, $"coordination/{incident.IncidentId}/modules/{module.ModuleId}"),
+                    "Ampliación registrada.", "No se pudo convocar al módulo.");
+                content.Add(extend);
+            }
+        }
 
         if (expanded)
         {

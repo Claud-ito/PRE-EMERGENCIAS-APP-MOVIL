@@ -1,5 +1,7 @@
 # Diana: integración hasta Sprint 2
 
+> Las secciones RF04 y RF05 describen la entrega anterior. Para altas, permisos y convocatorias vigentes consulta la [integración V5](Implementacion_Jorge_V5.md).
+
 Base de esta revisión: `main` en `03d9000`, con los incidentes de Alejandro, el PR #2 de Diana y SA-01/SA-02 de Said. El alcance sigue el reparto `V1_Reparto_Trabajo_UNIVALLE_Hasta_Sprint_2.md`.
 
 ## Servicios integrados

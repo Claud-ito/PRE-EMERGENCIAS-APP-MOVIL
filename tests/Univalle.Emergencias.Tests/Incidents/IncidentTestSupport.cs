@@ -23,6 +23,8 @@ internal sealed class ManualClock(DateTimeOffset start) : TimeProvider
     public override DateTimeOffset GetUtcNow() => _now;
 
     public void Advance(TimeSpan duration) => _now += duration;
+
+    public void Set(DateTimeOffset instant) => _now = instant;
 }
 
 /// <summary>Turno de prueba: un coordinador fijo o ausencia de cobertura.</summary>

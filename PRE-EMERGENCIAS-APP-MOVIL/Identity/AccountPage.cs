@@ -9,6 +9,7 @@ public sealed class AccountPage : ContentPage
     private readonly UserApiClient _api;
     private readonly Entry _username = new() { Placeholder = "Correo", Keyboard = Keyboard.Email };
     private readonly Entry _password = new() { Placeholder = "Contraseña", IsPassword = true };
+    private readonly Entry _registrationEmail = new() { Placeholder = "Correo electrónico", Keyboard = Keyboard.Email };
     private readonly Entry _newUsername = new() { Placeholder = "Nombre de usuario", MaxLength = 80 };
     private readonly Entry _newPassword = new() { Placeholder = "Contraseña", IsPassword = true };
     private readonly Picker _kind = new() { Title = "Tipo de cuenta" };
@@ -44,7 +45,7 @@ public sealed class AccountPage : ContentPage
         _kind.Items.Add("Comunidad"); _kind.Items.Add("Administrativo"); _kind.SelectedIndex = 0;
         foreach (var role in AdministrativeRoles) _role.Items.Add(role.ToString());
         _kind.SelectedIndexChanged += (_, _) => Update();
-        _username.TextChanged += (_, _) => Update();
+        _registrationEmail.TextChanged += (_, _) => Update();
         _role.SelectedIndexChanged += (_, _) => { _pendingEmail = null; Update(); };
         Dispatcher.StartTimer(TimeSpan.FromSeconds(1), () =>
         {
@@ -65,7 +66,7 @@ public sealed class AccountPage : ContentPage
                     new Label { Text = "Acceso", FontSize = 26, FontAttributes = FontAttributes.Bold },
                     _profile, _username, _password, _login,
                     new Label { Text = "Crear cuenta", FontSize = 20, FontAttributes = FontAttributes.Bold },
-                    _newUsername, _newPassword, _kind, _role, _register, _code, _verify, _resend,
+                    _registrationEmail, _newUsername, _newPassword, _kind, _role, _register, _code, _verify, _resend,
                     _logout, _restore, _changeStatus, _upgrade, _status
                 }
             }
@@ -76,7 +77,7 @@ public sealed class AccountPage : ContentPage
     private async void OnRegisterClicked(object? sender, EventArgs e)
     {
         var isAdmin = _kind.SelectedIndex == 1;
-        var email = _username.Text?.Trim() ?? "";
+        var email = _registrationEmail.Text?.Trim() ?? "";
         if (isAdmin && !email.EndsWith("@univalle.edu", StringComparison.OrdinalIgnoreCase))
         {
             await DisplayAlertAsync("Correo institucional", "Usa un correo institucional UNIVALLE terminado en @univalle.edu.", "Aceptar");
@@ -94,7 +95,12 @@ public sealed class AccountPage : ContentPage
             var result = await _session.BeginRegistrationAsync(email, _newUsername.Text, _newPassword.Text,
                 isAdmin ? AccountKind.Administrativo : AccountKind.Comunidad,
                 isAdmin ? AdministrativeRoles[_role.SelectedIndex] : null);
-            if (result.Succeeded && isAdmin)
+            if (result.SignedIn)
+            {
+                _username.Text = email;
+                _registrationEmail.Text = _newUsername.Text = _newPassword.Text = _password.Text = _code.Text = string.Empty;
+            }
+            else if (result.Succeeded && isAdmin)
             {
                 _pendingEmail = email;
                 _resendAt = result.ResendAvailableAtUtc ?? DateTimeOffset.UtcNow.AddMinutes(1);
@@ -118,7 +124,8 @@ public sealed class AccountPage : ContentPage
             if (result.Succeeded)
             {
                 _pendingEmail = null;
-                _newPassword.Text = _password.Text = _code.Text = string.Empty;
+                _username.Text = email;
+                _registrationEmail.Text = _newUsername.Text = _newPassword.Text = _password.Text = _code.Text = string.Empty;
             }
             await ShowRegistrationResultAsync(result);
         }
@@ -131,7 +138,7 @@ public sealed class AccountPage : ContentPage
 
     private async void OnResendClicked(object? sender, EventArgs e)
     {
-        if (_pendingEmail is not { } email || !_resend.IsVisible || _resendAt > DateTimeOffset.UtcNow) return;
+        if (_pendingEmail is not { } email || !_resend.IsVisible || _resending || _resendAt > DateTimeOffset.UtcNow) return;
         _resending = true;
         UpdateCodeControls();
         try
@@ -157,7 +164,7 @@ public sealed class AccountPage : ContentPage
     {
         var administrative = _session.CurrentUser is null && _kind.SelectedIndex == 1;
         var pending = administrative && _pendingEmail is not null &&
-            string.Equals(_pendingEmail, _username.Text?.Trim(), StringComparison.OrdinalIgnoreCase);
+            string.Equals(_pendingEmail, _registrationEmail.Text?.Trim(), StringComparison.OrdinalIgnoreCase);
         _code.IsVisible = _verify.IsVisible = _resend.IsVisible = pending;
         var seconds = Math.Max(0, (int)Math.Ceiling((_resendAt - DateTimeOffset.UtcNow).TotalSeconds));
         _register.IsVisible = _session.CurrentUser is null && !pending;
@@ -221,7 +228,7 @@ public sealed class AccountPage : ContentPage
         _username.IsVisible = !signedIn;
         _password.IsVisible = !signedIn;
         _login.IsVisible = !signedIn;
-        _newUsername.IsVisible = _newPassword.IsVisible = _kind.IsVisible = !signedIn;
+        _registrationEmail.IsVisible = _newUsername.IsVisible = _newPassword.IsVisible = _kind.IsVisible = !signedIn;
         _role.IsVisible = !signedIn && _kind.SelectedIndex == 1;
         UpdateCodeControls();
         _upgrade.IsVisible = user?.Role == UserRole.ComunidadTestigo;

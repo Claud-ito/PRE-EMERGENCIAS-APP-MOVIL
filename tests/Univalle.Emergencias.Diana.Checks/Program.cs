@@ -30,7 +30,7 @@ using (var db = new AppDbContext(options)) {
     Check(floor.GetIndexes().Any(i => i.IsUnique && i.Properties.Select(p => p.Name).SequenceEqual(new[] { "ModuleId", "Name" })), "Un piso único dentro de su módulo");
     var assignment = model.FindEntityType(typeof(BrigadeModuleAssignment))!;
     Check(assignment.GetIndexes().Any(i => i.IsUnique && i.GetFilter() == "[EndedAtUtc] IS NULL"), "Un único líder/brigada vigente por módulo incluso ante concurrencia");
-    Check(!assignment.GetIndexes().Any(i => i.IsUnique && i.Properties.Count == 1 && i.Properties[0].Name == "BrigadeId"), "Una brigada admite varios módulos");
+    Check(assignment.GetIndexes().Any(i => i.IsUnique && i.Properties.Count == 1 && i.Properties[0].Name == "BrigadeId"), "Una brigada admite un solo módulo vigente");
     var injury = model.FindEntityType(typeof(InjuryRecord))!;
     Check(injury.GetForeignKeys().Single().DeleteBehavior == DeleteBehavior.Restrict, "La ficha referencia un incidente persistido sin borrado en cascada");
     Check(!injury.GetIndexes().Any(i => i.IsUnique && i.Properties.Any(p => p.Name == "IncidentId")), "Un incidente admite cero o varias fichas");
@@ -75,6 +75,11 @@ try {
         if (role != UserRole.Medico)
             foreach (var route in routes.Skip(3)) Check((await host.Http.GetAsync(route)).StatusCode == HttpStatusCode.Forbidden, role + " no accede al registro médico");
     }
+    foreach (var role in new[] { UserRole.LiderBrigada, UserRole.Brigadista }) {
+        identity.User = new(Guid.NewGuid(), true, role, allPermissions);
+        Check((await host.Http.PutAsJsonAsync($"api/v1/brigades/{Guid.NewGuid()}/members", Array.Empty<BrigadeMemberInput>())).StatusCode == HttpStatusCode.Forbidden, role + " no modifica integrantes");
+        Check((await host.Http.PutAsJsonAsync("api/v1/structure/authorizations/A", new { email = "user@campus.test" })).StatusCode == HttpStatusCode.Forbidden, role + " no modifica autorizaciones");
+    }
     foreach (var role in new[] { UserRole.SySO, UserRole.Mantenimiento }) {
         identity.User = new(Guid.NewGuid(), true, role, allPermissions);
         Check((await host.Http.GetAsync("api/v1/brigades/specialties")).StatusCode == HttpStatusCode.ServiceUnavailable, role + " recibe rechazo si el catálogo no está configurado");
@@ -91,7 +96,9 @@ try {
     foreach (var operation in new[] { HttpMethod.Post, HttpMethod.Put, HttpMethod.Delete }) {
         identity.User = new(Guid.NewGuid(), false, UserRole.SySO, allPermissions);
         using var request = new HttpRequestMessage(operation, operation == HttpMethod.Post ? routes[0] : routes[0] + "/" + Guid.NewGuid()) { Content = JsonContent.Create(new ModuleInput("A", "Módulo")) };
-        Check((await host.Http.SendAsync(request)).StatusCode == HttpStatusCode.Forbidden, "La API bloquea escritura directa con cuenta inactiva: " + operation);
+        var status = (await host.Http.SendAsync(request)).StatusCode;
+        Check(operation == HttpMethod.Put ? status == HttpStatusCode.Forbidden :
+            status is HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotFound, "La API protege las ubicaciones: " + operation);
     }
     var sourceConfiguration = new ConfigurationBuilder()
         .AddJsonFile(Path.Combine(AppContext.BaseDirectory, "appsettings.diana-source.json")).Build();

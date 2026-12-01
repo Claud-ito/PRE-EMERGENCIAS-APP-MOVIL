@@ -5,7 +5,7 @@ public sealed record NotificationRequest(
     Guid EventId,
     Guid IncidentId,
     string Type,
-    Guid RecipientUserId);
+    Guid RecipientUserId, string? Message = null, Guid? ModuleId = null, bool MarkRead = false);
 
 public sealed record NotificationResult(
     Guid EventId,

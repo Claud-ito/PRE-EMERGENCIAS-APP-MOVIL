@@ -138,14 +138,16 @@ public sealed class IncidentReportService(
             };
             if (coverage is not null)
             {
-                // Mantener la lectura de la preferencia hasta insertar el caso. Apagar AUTO
-                // al mismo tiempo debe poder cancelar también este plazo.
+                // Capturar la preferencia en la transacción del primer reporte.
                 IQueryable<Coordination.AutoPreference> preferences = db.AutoPreferences;
                 if (db.Database.IsSqlServer())
                     preferences = db.AutoPreferences.FromSqlInterpolated(
                         $"SELECT * FROM [AutoPreferences] WITH (HOLDLOCK) WHERE [CoordinatorUserId] = {coverage.CoordinatorUserId}");
                 if (await preferences.AnyAsync(x => x.CoordinatorUserId == coverage.CoordinatorUserId && x.Enabled, cancellationToken))
-                    incident.AutoDueAtUtc = now.UtcDateTime.AddSeconds(120);
+                {
+                    incident.AutoEnabledAtReport = true;
+                    incident.AutoDueAtUtc = now.UtcDateTime;
+                }
             }
             db.Incidents.Add(incident);
         }

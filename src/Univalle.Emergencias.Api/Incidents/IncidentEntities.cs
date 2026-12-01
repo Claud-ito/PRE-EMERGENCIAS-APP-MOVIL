@@ -26,6 +26,7 @@ public sealed class Incident
     public IncidentType Type { get; set; }
     public string Status { get; set; } = IncidentStatuses.Active;
     public DateTimeOffset OpenedAtUtc { get; set; }
+    public Guid? ClosedByUserId { get; set; }
     public DateTimeOffset? ClosedAtUtc { get; set; }
 
     /// <summary>Coordinador inicial por turno (JO-01). El relevo aceptado (JO-04) lo actualiza.</summary>
@@ -33,6 +34,7 @@ public sealed class Incident
 
     /// <summary>Identidad persistente de la alerta inicial; los reintentos reutilizan este valor.</summary>
     public Guid InitialAlertEventId { get; set; }
+    public bool AutoEnabledAtReport { get; set; }
     public DateTime? AutoDueAtUtc { get; set; }
     public Guid? InitialAlertRecipientUserId { get; set; }
     public string InitialAlertState { get; set; } = InitialAlertStates.Pending;

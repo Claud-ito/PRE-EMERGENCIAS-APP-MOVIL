@@ -17,19 +17,26 @@ public sealed class RegistrationSettings
 {
     public const string Section = "Registration";
 
-    /// <summary>Dominios de correo institucional (por ejemplo, <c>univalle.edu</c>). Vacío: no se restringe el dominio.</summary>
+    public const string DefaultInstitutionalDomain = "univalle.edu";
+
+    /// <summary>
+    /// Dominios aceptados para cuentas administrativas. Vacío equivale a <c>univalle.edu</c>; Development
+    /// añade dominios de ensayo.
+    /// </summary>
     public List<string> InstitutionalEmailDomains { get; set; } = [];
-    public int CodeLifetimeMinutes { get; set; } = 15;
+    public int CodeLifetimeMinutes { get; set; } = 10;
     public int ResendCooldownSeconds { get; set; } = 60;
     public int MaxFailedAttempts { get; set; } = 5;
 
+    public IReadOnlyList<string> EffectiveDomains =>
+        InstitutionalEmailDomains.Count == 0 ? [DefaultInstitutionalDomain] : InstitutionalEmailDomains;
+
     public bool IsInstitutional(string email)
     {
-        if (InstitutionalEmailDomains.Count == 0) return true;
         var at = email.LastIndexOf('@');
         if (at < 0) return false;
         var domain = email[(at + 1)..].Trim().ToLowerInvariant();
-        return InstitutionalEmailDomains.Any(x =>
+        return EffectiveDomains.Any(x =>
         {
             var allowed = x.Trim().TrimStart('@').ToLowerInvariant();
             return domain == allowed || domain.EndsWith("." + allowed, StringComparison.Ordinal);
@@ -70,17 +77,29 @@ public static class AccountValidation
             && exception.InnerException.Message.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase);
 }
 
+public static class RoleNames
+{
+    public static string Display(UserRole role) => role switch
+    {
+        UserRole.ComunidadTestigo => "Comunidad",
+        UserRole.LiderBrigada => "Líder de brigada",
+        UserRole.Medico => "Médico",
+        _ => role.ToString()
+    };
+}
+
 public abstract record RegistrationResult
 {
     public sealed record Pending(RegistrationPendingResponse Value) : RegistrationResult;
     public sealed record Completed(LoginResponse Value) : RegistrationResult;
-    public sealed record Failed(int Status, string Code, string Title) : RegistrationResult;
+    public sealed record Failed(int Status, string Code, string Title, DateTimeOffset? ResendAvailableAtUtc = null) : RegistrationResult;
 }
 
 /// <summary>
-/// RF01/RF02: registro de autoservicio confirmado con un código temporal de un solo uso.
-/// La cuenta solo se crea al confirmar el código; la cuenta administrativa exige además que el
-/// correo y el rol figuren en la lista autorizada por SySO/Mantenimiento.
+/// RF01/RF02 (Sprint 3): Comunidad se registra al instante con cualquier correo que no esté reservado
+/// para una cuenta administrativa. Administrativo usa un correo institucional autorizado y confirma un
+/// código de 6 dígitos (10 minutos, un solo uso, un minuto entre envíos y un máximo de intentos); el rol
+/// solo puede ser uno de los autorizados por SySO/Mantenimiento.
 /// </summary>
 public sealed class AccountRegistrationService(
     AppDbContext db,
@@ -107,18 +126,16 @@ public sealed class AccountRegistrationService(
         var normalizedEmail = AccountValidation.Normalize(email);
         var normalizedUsername = AccountValidation.Normalize(username);
 
-        var role = UserRole.ComunidadTestigo;
-        if (request.Kind == AccountKind.Administrativo)
-        {
-            var authorization = await AuthorizationFailureAsync(normalizedEmail, request.Role, cancellationToken);
-            if (authorization is not null) return authorization;
-            role = request.Role!.Value;
-        }
-        else if (request.Role is not null && request.Role != UserRole.ComunidadTestigo)
-        {
-            return new RegistrationResult.Failed(403, AccountErrorCodes.RoleNotAuthorized,
-                "Una cuenta de Comunidad no puede elegir un rol administrativo.");
-        }
+        if (request.Kind == AccountKind.Comunidad)
+            return await RegisterCommunityAsync(request, email, username, normalizedEmail, normalizedUsername, cancellationToken);
+
+        if (!Settings.IsInstitutional(email))
+            return new RegistrationResult.Failed(400, AccountErrorCodes.EmailNotInstitutional,
+                $"Para una cuenta administrativa solo se aceptan correos institucionales UNIVALLE (@{Settings.EffectiveDomains[0]}). " +
+                "Si no tienes uno, regístrate como Comunidad.");
+        var authorization = await AuthorizationFailureAsync(normalizedEmail, request.Role, cancellationToken);
+        if (authorization is not null) return authorization;
+        var role = request.Role!.Value;
 
         var duplicate = await DuplicateAsync(normalizedEmail, normalizedUsername, cancellationToken);
         if (duplicate is not null) return duplicate;
@@ -133,7 +150,8 @@ public sealed class AccountRegistrationService(
             .Where(x => x.NormalizedUsername == normalizedUsername && x.NormalizedEmail != normalizedEmail)
             .Select(x => x.CodeExpiresAtUtc).ToListAsync(cancellationToken);
         if (reservations.Any(expiresAt => expiresAt > now))
-            return Conflict("El nombre de usuario está reservado por otro registro en curso.");
+            return new RegistrationResult.Failed(409, AccountErrorCodes.UsernameTaken,
+                "Ese nombre de usuario está reservado por otro registro en curso. Elige otro.");
 
         if (pending is null)
         {
@@ -227,7 +245,7 @@ public sealed class AccountRegistrationService(
         var now = clock.UtcNow.ToUniversalTime();
         if (now >= pending.CodeExpiresAtUtc)
             return new RegistrationResult.Failed(410, AccountErrorCodes.CodeExpired,
-                "El código venció. Pide uno nuevo.");
+                $"El código venció (dura {Settings.CodeLifetimeMinutes} minutos). Pulsa Reenviar código para recibir otro.");
         if (!CryptographicOperations.FixedTimeEquals(
                 Encoding.ASCII.GetBytes(HashCode(pending.PendingRegistrationId, code)),
                 Encoding.ASCII.GetBytes(pending.CodeHash)))
@@ -238,21 +256,21 @@ public sealed class AccountRegistrationService(
             await audit.RecordAsync(new AuditWriteRequest(
                 null, AuditActorKind.System, exhausted ? "registration.code-exhausted" : "registration.code-rejected",
                 "PendingRegistration", pending.PendingRegistrationId), cancellationToken);
-            return new RegistrationResult.Failed(400, AccountErrorCodes.InvalidCode, exhausted
-                ? "Se agotaron los intentos. Vuelve a registrarte para recibir otro código."
-                : "El código no es correcto.");
+            if (exhausted)
+                return new RegistrationResult.Failed(400, AccountErrorCodes.CodeAttemptsExhausted,
+                    "Se agotaron los intentos. Vuelve a llenar el registro para recibir un código nuevo.");
+            var left = Settings.MaxFailedAttempts - pending.FailedAttempts;
+            return new RegistrationResult.Failed(400, AccountErrorCodes.InvalidCode,
+                $"El código no es correcto. Revisa el último correo recibido; te quedan {left} intento{(left == 1 ? "" : "s")}.");
         }
 
         // La autorización administrativa se vuelve a comprobar al crear la cuenta.
-        if (pending.Role != UserRole.ComunidadTestigo)
+        var authorization = await AuthorizationFailureAsync(normalizedEmail, pending.Role, cancellationToken);
+        if (authorization is not null)
         {
-            var authorization = await AuthorizationFailureAsync(normalizedEmail, pending.Role, cancellationToken);
-            if (authorization is not null)
-            {
-                db.PendingRegistrations.Remove(pending);
-                await db.SaveChangesAsync(cancellationToken);
-                return authorization;
-            }
+            db.PendingRegistrations.Remove(pending);
+            await db.SaveChangesAsync(cancellationToken);
+            return authorization;
         }
         var duplicate = await DuplicateAsync(normalizedEmail, pending.NormalizedUsername, cancellationToken);
         if (duplicate is not null)
@@ -262,25 +280,48 @@ public sealed class AccountRegistrationService(
             return duplicate;
         }
 
-        var user = new UserAccount
-        {
-            UserId = Guid.CreateVersion7(now),
-            Username = pending.Username,
-            NormalizedUsername = pending.NormalizedUsername,
-            Email = pending.Email,
-            NormalizedEmail = pending.NormalizedEmail,
-            // No se pide nombre legal: la identidad visible es el nombre de usuario.
-            FullName = pending.Username,
-            Role = pending.Role,
-            PasswordSalt = pending.PasswordSalt,
-            PasswordHash = pending.PasswordHash,
-            PasswordIterations = pending.PasswordIterations,
-            EmailVerifiedAtUtc = now,
-            CreatedAtUtc = now,
-            UpdatedAtUtc = now
-        };
+        var user = NewUser(pending.Username, pending.NormalizedUsername, pending.Email, pending.NormalizedEmail,
+            pending.Role, (pending.PasswordSalt, pending.PasswordHash, pending.PasswordIterations), now, verified: true);
+        return await CreateAccountAsync(user, pending, cancellationToken);
+    }
+
+    /// <summary>Comunidad: sin código. El correo no puede figurar entre los autorizados para cuentas administrativas.</summary>
+    private async Task<RegistrationResult> RegisterCommunityAsync(
+        RegisterAccountRequest request, string email, string username,
+        string normalizedEmail, string normalizedUsername, CancellationToken cancellationToken)
+    {
+        if (request.Role is not null && request.Role != UserRole.ComunidadTestigo)
+            return new RegistrationResult.Failed(403, AccountErrorCodes.RoleNotAuthorized,
+                "Una cuenta de Comunidad no puede elegir un rol administrativo. Elige Administrativo si tu correo está autorizado.");
+        if (await IsReservedForAdministrativeAsync(normalizedEmail, cancellationToken))
+            return new RegistrationResult.Failed(409, AccountErrorCodes.EmailReservedForAdministrative,
+                "Este correo está autorizado para una cuenta administrativa. Regístrate como Administrativo con el rol asignado.");
+        var duplicate = await DuplicateAsync(normalizedEmail, normalizedUsername, cancellationToken);
+        if (duplicate is not null) return duplicate;
+        var now = clock.UtcNow.ToUniversalTime();
+        var reserved = await db.PendingRegistrations.AsNoTracking()
+            .Where(x => x.NormalizedUsername == normalizedUsername || x.NormalizedEmail == normalizedEmail)
+            .Select(x => x.CodeExpiresAtUtc).ToListAsync(cancellationToken);
+        if (reserved.Any(expiresAt => expiresAt > now))
+            return new RegistrationResult.Failed(409, AccountErrorCodes.UsernameTaken,
+                "Ese correo o nombre de usuario está reservado por otro registro en curso. Elige otro.");
+
+        var user = NewUser(username, normalizedUsername, email, normalizedEmail, UserRole.ComunidadTestigo,
+            PasswordCredentials.Create(request.Password!), now, verified: false);
+        return await CreateAccountAsync(user, null, cancellationToken);
+    }
+
+    private async Task<RegistrationResult> CreateAccountAsync(
+        UserAccount user, PendingRegistration? pending, CancellationToken cancellationToken)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         db.Users.Add(user);
-        db.PendingRegistrations.Remove(pending);
+        if (pending is not null) db.PendingRegistrations.Remove(pending);
+        // Los registros vencidos de otras personas no deben bloquear el correo ni el nombre de usuario.
+        var stale = await db.PendingRegistrations
+            .Where(x => x.NormalizedEmail == user.NormalizedEmail || x.NormalizedUsername == user.NormalizedUsername)
+            .ToListAsync(cancellationToken);
+        db.PendingRegistrations.RemoveRange(stale.Where(x => x != pending));
         try
         {
             await audit.RecordAsync(new AuditWriteRequest(
@@ -292,23 +333,56 @@ public sealed class AccountRegistrationService(
             db.ChangeTracker.Clear();
             return Conflict("El correo o el nombre de usuario ya está registrado.");
         }
+        if (user.Role == UserRole.LiderBrigada)
+            await new ConfirmedBrigadeLeader(db, clock).RecordAsync(user.UserId, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return new RegistrationResult.Completed(
             await sessions.CreateSessionAsync(user, "auth.login", cancellationToken));
+    }
+
+    private static UserAccount NewUser(
+        string username, string normalizedUsername, string email, string normalizedEmail, UserRole role,
+        (byte[] Salt, byte[] Hash, int Iterations) password, DateTimeOffset now, bool verified) => new()
+    {
+        UserId = Guid.CreateVersion7(now),
+        Username = username,
+        NormalizedUsername = normalizedUsername,
+        Email = email,
+        NormalizedEmail = normalizedEmail,
+        // No se pide nombre legal: la identidad visible es el nombre de usuario.
+        FullName = username,
+        Role = role,
+        PasswordSalt = password.Salt,
+        PasswordHash = password.Hash,
+        PasswordIterations = password.Iterations,
+        EmailVerifiedAtUtc = verified ? now : null,
+        CreatedAtUtc = now,
+        UpdatedAtUtc = now
+    };
+
+    /// <summary>Un correo con roles autorizados solo puede abrir una cuenta Administrativa.</summary>
+    private async Task<bool> IsReservedForAdministrativeAsync(string normalizedEmail, CancellationToken cancellationToken)
+    {
+        var row = await db.AuthorizedEmails.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.NormalizedEmail == normalizedEmail, cancellationToken);
+        return row is not null && row.GetRoles().Count > 0;
     }
 
     private async Task<RegistrationResult.Failed?> AuthorizationFailureAsync(
         string normalizedEmail, UserRole? role, CancellationToken cancellationToken)
     {
         if (role is null || role == UserRole.ComunidadTestigo || !AuthorizedRoles.Administrative.Contains(role.Value))
-            return new(400, ApiErrorCodes.InvalidInput, "Elige el rol administrativo que vas a registrar.");
+            return new(400, AccountErrorCodes.RoleRequired, "Elige el rol administrativo que SySO/Mantenimiento autorizó para tu correo.");
         var authorized = await db.AuthorizedEmails.AsNoTracking().SingleOrDefaultAsync(
             x => x.NormalizedEmail == normalizedEmail, cancellationToken);
         if (authorized is null)
             return new(403, AccountErrorCodes.EmailNotAuthorized,
                 "Este correo no está autorizado para una cuenta administrativa. Consulta con SySO o Mantenimiento.");
-        if (!authorized.GetRoles().Contains(role.Value))
-            return new(403, AccountErrorCodes.RoleNotAuthorized,
-                "Este correo no está autorizado para el rol elegido.");
+        var roles = authorized.GetRoles();
+        if (!roles.Contains(role.Value))
+            return new(403, AccountErrorCodes.RoleNotAuthorized, roles.Count == 0
+                ? "Este correo ya no tiene roles autorizados. Consulta con SySO o Mantenimiento."
+                : $"Este correo no está autorizado para el rol elegido. Rol autorizado: {string.Join(", ", roles.Select(RoleNames.Display))}.");
         return null;
     }
 
@@ -316,9 +390,10 @@ public sealed class AccountRegistrationService(
         string normalizedEmail, string normalizedUsername, CancellationToken cancellationToken)
     {
         if (await db.Users.AnyAsync(x => x.NormalizedEmail == normalizedEmail, cancellationToken))
-            return Conflict("El correo ya está registrado.");
+            return new(409, AccountErrorCodes.EmailAlreadyRegistered,
+                "Ese correo ya tiene una cuenta. Inicia sesión o, si necesitas un rol administrativo, marca tu cuenta como Inactiva y pide a SySO/Mantenimiento que la elimine.");
         if (await db.Users.AnyAsync(x => x.NormalizedUsername == normalizedUsername, cancellationToken))
-            return Conflict("El nombre de usuario ya existe.");
+            return new(409, AccountErrorCodes.UsernameTaken, "Ese nombre de usuario ya existe. Elige otro.");
         return null;
     }
 
@@ -339,9 +414,13 @@ public sealed class AccountRegistrationService(
         new(new RegistrationPendingResponse(pending.Email, pending.CodeExpiresAtUtc,
             pending.LastCodeSentAtUtc.AddSeconds(Settings.ResendCooldownSeconds)));
 
-    private RegistrationResult.Failed TooSoon(PendingRegistration pending) =>
-        new(429, AccountErrorCodes.ResendTooSoon,
-            $"Espera hasta {pending.LastCodeSentAtUtc.AddSeconds(Settings.ResendCooldownSeconds):O} para pedir otro código.");
+    private RegistrationResult.Failed TooSoon(PendingRegistration pending)
+    {
+        var available = pending.LastCodeSentAtUtc.AddSeconds(Settings.ResendCooldownSeconds);
+        var seconds = Math.Max(1, (int)Math.Ceiling((available - clock.UtcNow).TotalSeconds));
+        return new(429, AccountErrorCodes.ResendTooSoon,
+            $"Ya enviamos un código. Podrás pedir otro en {seconds} segundo{(seconds == 1 ? "" : "s")}.", available);
+    }
 
     private static RegistrationResult.Failed Bad(string title) =>
         new(400, ApiErrorCodes.InvalidInput, title);

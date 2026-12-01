@@ -17,6 +17,10 @@ public static class AuthRoutes
 public static class UserRoutes
 {
     public const string Base = ApiRoutes.ApiV1 + "/users";
+    /// <summary>POST: cuenta cuántas cuentas del filtro actual se pueden eliminar (solo Inactivas).</summary>
+    public const string BulkDeletePreview = Base + "/bulk-delete/preview";
+    /// <summary>POST: elimina las cuentas Inactivas del filtro actual; las Activas se conservan.</summary>
+    public const string BulkDelete = Base + "/bulk-delete";
 }
 
 public static class AuthorizedEmailRoutes
@@ -35,6 +39,18 @@ public static class AccountErrorCodes
     public const string EmailSenderUnavailable = "email_sender_unavailable";
     public const string AccountNotInactive = "account_not_inactive";
     public const string Conflict = "user_conflict";
+    /// <summary>Administrativo con un correo que no es institucional UNIVALLE.</summary>
+    public const string EmailNotInstitutional = "email_not_institutional";
+    /// <summary>Comunidad con un correo que figura en Correos Administrativos Autorizados.</summary>
+    public const string EmailReservedForAdministrative = "email_reserved_for_administrative";
+    public const string EmailAlreadyRegistered = "email_already_registered";
+    public const string UsernameTaken = "username_taken";
+    public const string RoleRequired = "administrative_role_required";
+    public const string CodeAttemptsExhausted = "verification_attempts_exhausted";
+    /// <summary>El correo pertenece a una cuenta Comunidad: debe eliminarse antes de autorizarlo.</summary>
+    public const string EmailHasCommunityAccount = "email_has_community_account";
+    /// <summary>El resultado del filtro cambió entre la vista previa y la confirmación del borrado masivo.</summary>
+    public const string BulkDeleteChanged = "bulk_delete_changed";
 }
 
 /// <summary>RF01: el ingreso usa correo y contraseña.</summary>
@@ -64,8 +80,11 @@ public enum AccountKind
 }
 
 /// <summary>
-/// Inicia el registro. Para Administrativo, <see cref="Role"/> debe figurar entre los roles autorizados del correo.
-/// La cuenta se crea al confirmar el código enviado al correo.
+/// Inicia el registro. Comunidad: la cuenta se crea de inmediato (200 + <see cref="LoginResponse"/>), sin código.
+/// Administrativo: correo institucional autorizado y <see cref="Role"/> entre sus roles autorizados; responde
+/// 202 + <see cref="RegistrationPendingResponse"/> y la cuenta se crea al confirmar el código.
+/// Los errores son ProblemDetails con <c>title</c> listo para mostrarse y <c>code</c> de <see cref="AccountErrorCodes"/>;
+/// el 429 de reenvío incluye además <c>resendAvailableAtUtc</c>.
 /// </summary>
 public sealed record RegisterAccountRequest(
     string? Email,
@@ -121,3 +140,21 @@ public sealed record AuthorizedEmailInput(
     IReadOnlyList<UserRole>? Roles,
     Guid? ModuleId = null,
     Guid? BrigadeId = null);
+
+/// <summary>Filtro del listado de Usuarios; el borrado masivo se aplica exactamente a este resultado.</summary>
+public sealed record UserListFilter(
+    UserStatusFilter Status = UserStatusFilter.All,
+    UserRole? Role = null,
+    string? Email = null);
+
+/// <summary>
+/// Vista previa de "Eliminar Todos": <see cref="Eligible"/> son las cuentas Inactivas que se borrarían;
+/// <see cref="NotEligible"/> son las Activas (o la propia) que se conservan.
+/// </summary>
+public sealed record UserBulkDeletePreview(int Total, int Eligible, int NotEligible, string Message);
+
+/// <summary>Confirmación de "Eliminar Todos". <see cref="ConfirmedEligible"/> debe coincidir con la vista previa.</summary>
+public sealed record UserBulkDeleteRequest(UserListFilter Filter, int ConfirmedEligible);
+
+public sealed record UserBulkDeleteResult(int Deleted, int Kept, string Message);
+

@@ -6,11 +6,13 @@ using Univalle.Emergencias.Api.Diana;
 using Univalle.Emergencias.Api.Identity;
 using Univalle.Emergencias.Api.Incidents;
 using Univalle.Emergencias.Api.Medical;
+using Univalle.Emergencias.Api.Suggestions;
 using Univalle.Emergencias.Contracts.Audit;
 using Univalle.Emergencias.Contracts.Common;
 using Univalle.Emergencias.Contracts.Identity;
 using Univalle.Emergencias.Contracts.Incidents;
 using Univalle.Emergencias.Contracts.Reports;
+using Univalle.Emergencias.Contracts.Suggestions;
 
 namespace Univalle.Emergencias.Api.Reports;
 
@@ -21,6 +23,8 @@ namespace Univalle.Emergencias.Api.Reports;
 public sealed class IncidentFinalReport
 {
     public Guid ReportId { get; set; }
+    /// <summary>Número correlativo del informe (No. 000001 en el PDF); único.</summary>
+    public int Number { get; set; }
     public Guid IncidentId { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
     public string? Description { get; set; }
@@ -43,6 +47,7 @@ public sealed class IncidentFinalReportConfiguration : IEntityTypeConfiguration<
         e.HasKey(x => x.ReportId);
         e.Property(x => x.ReportId).ValueGeneratedNever();
         e.HasIndex(x => x.IncidentId).IsUnique();
+        e.HasIndex(x => x.Number).IsUnique();
         e.Property(x => x.Description).HasMaxLength(IncidentFinalReportRules.ManualFieldMaxLength);
         e.Property(x => x.Consequences).HasMaxLength(IncidentFinalReportRules.ManualFieldMaxLength);
         e.Property(x => x.Cause).HasMaxLength(IncidentFinalReportRules.ManualFieldMaxLength);
@@ -55,8 +60,9 @@ public sealed class IncidentFinalReportConfiguration : IEntityTypeConfiguration<
 public sealed class IncidentFinalReportService(AppDbContext db, IServerClock clock, IAuditTrail audit)
 {
     /// <summary>
-    /// Crea el borrador único de cada incidente cerrado cuyo buzón de sugerencias (6 h) ya terminó.
-    /// Es idempotente: el índice único por incidente evita duplicados entre el worker y las consultas.
+    /// Crea el informe único de cada incidente cerrado cuyo buzón ya terminó: a las seis horas del cierre
+    /// formal o antes, si el SySO/Mantenimiento asignado lo cerró. Es idempotente: los índices únicos por
+    /// incidente y por número evitan duplicados entre el worker, las consultas y los reintentos.
     /// </summary>
     public async Task<int> EnsureDueReportsAsync(CancellationToken ct = default)
     {
@@ -67,30 +73,65 @@ public sealed class IncidentFinalReportService(AppDbContext db, IServerClock clo
                 && !db.IncidentFinalReports.Any(r => r.IncidentId == x.IncidentId))
             .Select(x => new { x.IncidentId, x.ClosedAtUtc })
             .ToListAsync(ct);
-        var due = closed.Where(x => x.ClosedAtUtc!.Value + IncidentFinalReportRules.CreateAfterClosure <= now).ToList();
+        var ids = closed.Select(x => x.IncidentId).ToList();
+        var early = (await db.SuggestionMailboxClosures.AsNoTracking()
+            .Where(x => ids.Contains(x.IncidentId)).Select(x => x.IncidentId).ToListAsync(ct)).ToHashSet();
         var created = 0;
-        foreach (var incident in due)
+        foreach (var incident in closed.Where(x =>
+                     early.Contains(x.IncidentId) || x.ClosedAtUtc!.Value + IncidentFinalReportRules.CreateAfterClosure <= now))
+            if (await CreateAsync(incident.IncidentId, now, ct)) created++;
+        return created;
+    }
+
+    /// <summary>Asegura el informe de un incidente cuyo buzón ya cerró; devuelve su identificador.</summary>
+    public async Task<Guid?> EnsureReportAsync(Guid incidentId, CancellationToken ct = default)
+    {
+        var existing = await ReportIdAsync(incidentId, ct);
+        if (existing is not null) return existing;
+        var incident = await db.Incidents.AsNoTracking().Where(x => x.IncidentId == incidentId)
+            .Select(x => new { x.Status, x.ClosedAtUtc }).SingleOrDefaultAsync(ct);
+        if (incident is not { Status: IncidentStatuses.Closed, ClosedAtUtc: not null }) return null;
+        var now = clock.UtcNow.ToUniversalTime();
+        var mailboxClosed = incident.ClosedAtUtc.Value + IncidentFinalReportRules.CreateAfterClosure <= now
+            || await db.SuggestionMailboxClosures.AnyAsync(x => x.IncidentId == incidentId, ct);
+        if (!mailboxClosed) return null;
+        await CreateAsync(incidentId, now, ct);
+        return await ReportIdAsync(incidentId, ct);
+    }
+
+    private Task<Guid?> ReportIdAsync(Guid incidentId, CancellationToken ct) =>
+        db.IncidentFinalReports.AsNoTracking().Where(x => x.IncidentId == incidentId)
+            .Select(x => (Guid?)x.ReportId).SingleOrDefaultAsync(ct);
+
+    private async Task<bool> CreateAsync(Guid incidentId, DateTimeOffset now, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
         {
+            if (await db.IncidentFinalReports.AnyAsync(x => x.IncidentId == incidentId, ct)) return false;
+            var number = (await db.IncidentFinalReports.MaxAsync(x => (int?)x.Number, ct) ?? 0) + 1;
             var report = new IncidentFinalReport
             {
                 ReportId = Guid.CreateVersion7(now),
-                IncidentId = incident.IncidentId,
+                Number = number,
+                IncidentId = incidentId,
                 CreatedAtUtc = now
             };
             db.IncidentFinalReports.Add(report);
             try
             {
                 await audit.RecordAsync(new AuditWriteRequest(null, AuditActorKind.System,
-                    "incident-report.create", "IncidentFinalReport", report.ReportId, incident.IncidentId), ct);
-                created++;
+                    "incident-report.create", "IncidentFinalReport", report.ReportId, incidentId), ct);
+                return true;
             }
             catch (DbUpdateException ex) when (AccountValidation.IsDuplicate(ex))
             {
-                // Otro proceso lo creó primero.
-                db.ChangeTracker.Clear();
+                // Otro proceso creó el informe o tomó el mismo número: se vuelve a comprobar.
+                db.Entry(report).State = EntityState.Detached;
+                foreach (var entry in db.ChangeTracker.Entries().Where(x => x.State == EntityState.Added).ToList())
+                    entry.State = EntityState.Detached;
             }
         }
-        return created;
+        return false;
     }
 }
 
@@ -158,7 +199,7 @@ public sealed class IncidentFinalReportsController(
             .Select(x => new IncidentFinalReportCard(
                 x.report.ReportId, x.report.IncidentId, x.OpenedAtUtc,
                 x.ModuleName ?? "Módulo no disponible", x.FloorName ?? "Piso no disponible",
-                x.report.CreatedAtUtc, x.report.UpdatedAtUtc, x.report.HasManualContent))
+                x.report.CreatedAtUtc, x.report.UpdatedAtUtc, x.report.HasManualContent, x.report.Number))
             .ToArray());
     }
 
@@ -216,11 +257,23 @@ public sealed class IncidentFinalReportsController(
             ? await db.Users.Where(x => x.UserId == updater).Select(x => x.Username).SingleOrDefaultAsync(ct)
             : null;
         var persons = await InjuryRecordsController.SummariesAsync(db, report.IncidentId, ct);
+        var referrals = await MedicalReferralsController.RecordViewsAsync(db, report.IncidentId, ct);
+        var closedEarly = await db.SuggestionMailboxClosures.AsNoTracking()
+            .Where(x => x.IncidentId == report.IncidentId).Select(x => (DateTimeOffset?)x.ClosedAtUtc).SingleOrDefaultAsync(ct);
+        var suggestions = (await db.IncidentSuggestions.AsNoTracking()
+                .Where(x => x.IncidentId == report.IncidentId)
+                .Select(x => new SuggestionView(x.SuggestionId, x.IncidentId, x.AuthorUserId, x.Author.Username, x.Text, x.CreatedAtUtc))
+                .ToListAsync(ct))
+            .OrderBy(x => x.CreatedAtUtc).ThenBy(x => x.SuggestionId).ToArray();
+        DateTimeOffset? mailboxClosedAt = incident.ClosedAtUtc is { } closedAt
+            ? SuggestionWindow.WriteUntilUtc(closedAt, closedEarly)
+            : null;
         return new IncidentFinalReportView(
             report.ReportId, report.IncidentId, IncidentFinalReportRules.InstitutionalContext,
             incident.Type, moduleName ?? "Módulo no disponible", floorName ?? "Piso no disponible",
             incident.OpenedAtUtc, incident.ClosedAtUtc, report.CreatedAtUtc, reporterName, persons,
             report.Description, report.Consequences, report.Cause, report.ActionsTaken,
-            report.UpdatedAtUtc, updatedBy, clock.UtcNow);
+            report.UpdatedAtUtc, updatedBy, clock.UtcNow,
+            report.Number, mailboxClosedAt, closedEarly is not null, suggestions, referrals);
     }
 }

@@ -10,6 +10,8 @@ public sealed class UserAccount
     public string Username { get; set; } = string.Empty;
     public string NormalizedUsername { get; set; } = string.Empty;
     public string Email { get; set; } = string.Empty;
+    // Written by the identity verification flow after proof of mailbox ownership.
+    public string? ConfirmedNormalizedEmail { get; set; }
     public string NormalizedEmail { get; set; } = string.Empty;
     public string FullName { get; set; } = string.Empty;
     public UserRole Role { get; set; }
@@ -106,6 +108,7 @@ public sealed class PendingRegistration
 /// </summary>
 public sealed class AuthorizedEmail
 {
+    public string? LeaderModuleCode { get; set; }
     public Guid AuthorizedEmailId { get; set; }
     public string Email { get; set; } = string.Empty;
     public string NormalizedEmail { get; set; } = string.Empty;
@@ -168,6 +171,8 @@ public sealed class AuthorizedEmailConfiguration : IEntityTypeConfiguration<Auth
     public void Configure(EntityTypeBuilder<AuthorizedEmail> entity)
     {
         entity.ToTable("AuthorizedEmails");
+        entity.Property(x => x.LeaderModuleCode).HasMaxLength(30);
+        entity.HasIndex(x => x.LeaderModuleCode).IsUnique();
         entity.HasKey(x => x.AuthorizedEmailId);
         entity.Property(x => x.AuthorizedEmailId).ValueGeneratedNever();
         entity.Property(x => x.Email).HasMaxLength(254).IsRequired();

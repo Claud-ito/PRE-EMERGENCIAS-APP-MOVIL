@@ -32,3 +32,28 @@ public sealed class IncidentSuggestionConfiguration : IEntityTypeConfiguration<I
             .HasForeignKey(x => x.AuthorUserId).OnDelete(DeleteBehavior.Restrict);
     }
 }
+
+/// <summary>
+/// Cierre anticipado del buzón (RF21): lo registra el SySO/Mantenimiento a cargo. Sin esta fila el buzón
+/// cierra solo a las seis horas del cierre formal. No modifica la hora ni el autor del cierre del incidente.
+/// </summary>
+public sealed class SuggestionMailboxClosure
+{
+    public Guid IncidentId { get; set; }
+    public DateTimeOffset ClosedAtUtc { get; set; }
+    public Guid ClosedByUserId { get; set; }
+}
+
+public sealed class SuggestionMailboxClosureConfiguration : IEntityTypeConfiguration<SuggestionMailboxClosure>
+{
+    public void Configure(EntityTypeBuilder<SuggestionMailboxClosure> entity)
+    {
+        entity.ToTable("SuggestionMailboxClosures");
+        entity.HasKey(x => x.IncidentId);
+        entity.Property(x => x.IncidentId).ValueGeneratedNever();
+        entity.HasOne<Incident>().WithOne().HasForeignKey<SuggestionMailboxClosure>(x => x.IncidentId)
+            .OnDelete(DeleteBehavior.Restrict);
+        entity.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ClosedByUserId)
+            .OnDelete(DeleteBehavior.Restrict);
+    }
+}

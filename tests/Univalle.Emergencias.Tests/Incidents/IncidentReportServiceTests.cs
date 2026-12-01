@@ -294,7 +294,7 @@ public sealed class IncidentReportServiceTests
 
         db.Callouts.Add(new Univalle.Emergencias.Api.Coordination.Callout
         {
-            IncidentId = response.IncidentId, SenderUserId = coordinator, RecipientUserId = Guid.NewGuid(),
+            ModuleId = card.ModuleId, IncidentId = response.IncidentId, SenderUserId = coordinator, RecipientUserId = Guid.NewGuid(),
             Channel = "Manual", OccurredAtUtc = IncidentHarness.Start.AddSeconds(30)
         });
         await db.SaveChangesAsync();

@@ -1,0 +1,78 @@
+@base = http://localhost:5080/api/v1
+@admin = TOKEN_LOCAL_SYSO_O_MANTENIMIENTO
+@leader = TOKEN_LOCAL_LIDER_CONFIRMADO
+@code = MODULO-ENSAYO
+@email = lider@dominio-institucional.example
+@incident = GUID_INCIDENTE
+@module = GUID_MODULO_ORIGINAL
+@extension = GUID_OTRO_MODULO
+@brigade = GUID_BRIGADA
+@member = GUID_BRIGADISTA
+@floor = GUID_PISO
+
+### Autorizar o sustituir al líder conservando el código del módulo
+PUT {{base}}/structure/authorizations/{{code}}
+Authorization: Bearer {{admin}}
+Content-Type: application/json
+
+{"email":"{{email}}"}
+
+### Precondición para el líder: rol oficial y correo confirmado por RF01
+GET {{base}}/structure/mine
+Authorization: Bearer {{leader}}
+
+### Primera alta conjunta. Repetir devuelve 409
+POST {{base}}/structure/mine
+Authorization: Bearer {{leader}}
+Content-Type: application/json
+
+{"moduleName":"Módulo de ensayo","brigadeName":"Brigada de ensayo","floors":["Planta baja","Primer piso"]}
+
+### Sustituye la lista oficial completa. Con el token del líder devuelve 403
+PUT {{base}}/brigades/{{brigade}}/members
+Authorization: Bearer {{admin}}
+Content-Type: application/json
+
+[{"userId":"{{member}}","specialty":"Evacuación"}]
+
+### Líder e integrantes oficiales
+GET {{base}}/brigades/modules/{{module}}/leader
+Authorization: Bearer {{admin}}
+
+### La configuración afecta al siguiente incidente con cobertura del encargado
+PUT {{base}}/coordination/auto
+Authorization: Bearer {{admin}}
+Content-Type: application/json
+
+{"enabled":true}
+
+### Usar un UUID nuevo para cada aporte. Copiar incidentId de la respuesta
+POST {{base}}/incidents/reports
+Authorization: Bearer {{admin}}
+Content-Type: application/json
+
+{"clientRequestId":"{{$guid}}","type":"Incendio","moduleId":"{{module}}","floorId":"{{floor}}","preliminarySeverity":"Leve"}
+
+### Comprobar readAtUtc en la bandeja del coordinador
+GET {{base}}/notifications/mine
+Authorization: Bearer {{admin}}
+
+### Manual antes del plazo. Para probar AUTO omitir esta solicitud
+POST {{base}}/coordination/{{incident}}/manual
+Authorization: Bearer {{admin}}
+
+### Ampliar después de la primera convocatoria, con otra estructura ya creada
+POST {{base}}/coordination/{{incident}}/modules/{{extension}}
+Authorization: Bearer {{admin}}
+
+### Avisar solo a la especialidad de la brigada propia
+POST {{base}}/coordination/{{incident}}/modules/{{module}}/specialties/Evacuaci%C3%B3n
+Authorization: Bearer {{leader}}
+
+### Consultar resultados registrados
+GET {{base}}/coordination/{{incident}}/modules/{{module}}/specialties
+Authorization: Bearer {{admin}}
+
+### Consultar trazabilidad de llamadas vigentes
+GET {{base}}/coordination/callouts?activeOnly=true
+Authorization: Bearer {{admin}}

@@ -24,14 +24,28 @@ public sealed class SupportContact
     public string Phone { get; set; } = "";
     public bool IsActive { get; set; } = true;
 }
+public sealed class LeaderAuthorization
+{
+    public Guid ModuleId { get; set; }
+    public string ModuleCode { get; set; } = "";
+    public string NormalizedEmail { get; set; } = "";
+}
+
 public sealed class Brigade
 {
+    public Guid ModuleId { get; set; }
     public Guid BrigadeId { get; set; }
     public string Name { get; set; } = "";
     public Guid LeaderUserId { get; set; }
     public bool IsActive { get; set; } = true;
     public List<BrigadeMembership> Members { get; set; } = [];
 }
+public sealed class ResponderProfile
+{
+    [System.ComponentModel.DataAnnotations.Key] public Guid UserId { get; set; }
+    [System.ComponentModel.DataAnnotations.MaxLength(100)] public string Specialty { get; set; } = "";
+}
+
 public sealed class BrigadeMembership
 {
     public Guid BrigadeId { get; set; }
