@@ -17,6 +17,7 @@ public sealed class SuggestionsPage : ContentPage
         AutoSize = EditorAutoSizeOption.TextChanges
     };
     private readonly Button _send = new() { Text = "Enviar sugerencia", IsEnabled = false };
+    private readonly Button _close = new() { Text = "Cerrar buzón anticipadamente", IsVisible = false };
     private bool _loading;
 
     public SuggestionsPage(SuggestionApiClient api)
@@ -28,6 +29,7 @@ public sealed class SuggestionsPage : ContentPage
         var refresh = new Button { Text = "Actualizar incidentes" };
         refresh.Clicked += async (_, _) => await LoadIncidentsAsync();
         _send.Clicked += OnSendClicked;
+        _close.Clicked += OnCloseClicked;
         Content = new ScrollView
         {
             Content = new VerticalStackLayout
@@ -39,7 +41,7 @@ public sealed class SuggestionsPage : ContentPage
                     new Label { Text = "Buzón de sugerencias", FontSize = 24,
                         FontAttributes = FontAttributes.Bold },
                     new Label { Text = "Puedes comentar durante seis horas después del cierre. La lectura continúa después." },
-                    _incidentPicker, refresh, _status, _deadline, _messages, _text, _send
+                    _incidentPicker, refresh, _status, _deadline, _messages, _text, _send, _close
                 }
             }
         };
@@ -79,6 +81,7 @@ public sealed class SuggestionsPage : ContentPage
 
     private async Task LoadThreadAsync()
     {
+        _close.IsVisible = false;
         if (_incidentPicker.SelectedItem is not ClosedChoice selected)
         {
             _messages.Clear();
@@ -89,6 +92,8 @@ public sealed class SuggestionsPage : ContentPage
         try
         {
             var thread = await _api.GetAsync(selected.IncidentId);
+            if ((_incidentPicker.SelectedItem as ClosedChoice)?.IncidentId != selected.IncidentId) return;
+            _close.IsVisible = thread.CanCloseMailbox;
             _messages.Clear();
             foreach (var suggestion in thread.Suggestions)
             {
@@ -103,14 +108,28 @@ public sealed class SuggestionsPage : ContentPage
             _text.IsVisible = thread.CanWrite;
             _send.IsVisible = thread.CanWrite;
             _send.IsEnabled = thread.CanWrite;
-            _status.Text = thread.CanWrite
+            _status.Text = thread.StatusMessage ?? (thread.CanWrite
                 ? "El buzón está abierto para comentar."
-                : "El plazo terminó. Las sugerencias siguen disponibles para lectura.";
+                : "El plazo terminó. Las sugerencias siguen disponibles para lectura.");
         }
         catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException)
         {
             _status.Text = ex is HttpRequestException ? "No se pudo conectar con la API." : ex.Message;
         }
+    }
+
+    private async void OnCloseClicked(object? sender, EventArgs e)
+    {
+        if (!_close.IsVisible || _incidentPicker.SelectedItem is not ClosedChoice selected) return;
+        _close.IsEnabled = false;
+        try
+        {
+            if (!await DisplayAlertAsync("Cerrar buzón", "Después del cierre ya no se podrán enviar sugerencias.", "Cerrar", "Cancelar")) return;
+            await _api.CloseAsync(selected.IncidentId);
+            await LoadThreadAsync();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException) { _status.Text = ex.Message; }
+        finally { _close.IsEnabled = true; }
     }
 
     private async void OnSendClicked(object? sender, EventArgs e)

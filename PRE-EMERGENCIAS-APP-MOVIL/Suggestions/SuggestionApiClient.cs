@@ -30,6 +30,11 @@ public sealed class SuggestionApiClient(
             new CreateSuggestionRequest(text));
     }
 
+    public async Task CloseAsync(Guid incidentId)
+    {
+        using var response = await SendAsync(HttpMethod.Post, SuggestionRoutes.CloseMailbox(incidentId));
+    }
+
     private async Task<HttpResponseMessage> SendAsync(
         HttpMethod method, string route, object? body = null)
     {

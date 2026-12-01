@@ -26,6 +26,20 @@ public sealed class UserApiClient(
         return await response.Content.ReadFromJsonAsync<List<UserView>>(Json) ?? [];
     }
 
+    public async Task<UserBulkDeletePreview> PreviewBulkDeleteAsync(UserListFilter filter)
+    {
+        using var response = await SendAsync(HttpMethod.Post, UserRoutes.Base + "/bulk-delete/preview", filter);
+        return await response.Content.ReadFromJsonAsync<UserBulkDeletePreview>(Json)
+            ?? throw new InvalidOperationException("La vista previa del borrado está vacía.");
+    }
+
+    public async Task<UserBulkDeleteResult> BulkDeleteAsync(UserBulkDeleteRequest request)
+    {
+        using var response = await SendAsync(HttpMethod.Post, UserRoutes.Base + "/bulk-delete", request);
+        return await response.Content.ReadFromJsonAsync<UserBulkDeleteResult>(Json)
+            ?? throw new InvalidOperationException("El resultado del borrado está vacío.");
+    }
+
     /// <summary>Elimina una cuenta que su titular marcó Inactiva.</summary>
     public async Task DeleteAsync(Guid id)
     {
