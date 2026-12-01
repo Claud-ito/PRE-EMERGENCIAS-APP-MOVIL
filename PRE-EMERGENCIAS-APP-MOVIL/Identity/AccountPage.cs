@@ -68,6 +68,12 @@ public sealed class AccountPage : ContentPage
             isAdmin ? AccountKind.Administrativo : AccountKind.Comunidad,
             isAdmin ? AdministrativeRoles[_role.SelectedIndex] : null);
             _status.Text = result.Message;
+            if (result.SignedIn)
+            {
+                _username.Text = _registrationEmail.Text?.Trim();
+                _registrationEmail.Text = _newUsername.Text = _newPassword.Text = _password.Text = _code.Text = string.Empty;
+            }
+            else if (!result.Succeeded) await DisplayAlertAsync("Registro", result.Message, "Entendido");
         } finally { _register.IsEnabled = true; }
     }
 

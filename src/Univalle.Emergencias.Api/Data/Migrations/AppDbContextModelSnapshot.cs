@@ -797,6 +797,123 @@ namespace Univalle.Emergencias.Api.Data.Migrations
                     b.ToTable("IncidentReports", (string)null);
                 });
 
+            modelBuilder.Entity("Univalle.Emergencias.Api.Locations.LiveLocation", b =>
+                {
+                    b.Property<Guid>("IncidentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<double?>("AccuracyMeters")
+                        .HasColumnType("float");
+
+                    b.Property<DateTimeOffset>("CapturedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("ConsentedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<double>("Latitude")
+                        .HasColumnType("float");
+
+                    b.Property<double>("Longitude")
+                        .HasColumnType("float");
+
+                    b.Property<DateTimeOffset>("ReceivedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("StopReason")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<DateTimeOffset?>("StoppedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("IncidentId", "UserId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("LiveLocations", (string)null);
+                });
+
+            modelBuilder.Entity("Univalle.Emergencias.Api.Locations.LocationTrackingSettings", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("int");
+
+                    b.Property<int>("StaleAfterMinutes")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset>("UpdatedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid?>("UpdatedByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("LocationTrackingSettings", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_LocationTrackingSettings_StaleAfterMinutes", "[StaleAfterMinutes] BETWEEN 1 AND 60");
+                        });
+                });
+
+            modelBuilder.Entity("Univalle.Emergencias.Api.Medical.MedicalReferral", b =>
+                {
+                    b.Property<Guid>("ReferralId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("CalledByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("CenterName")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)");
+
+                    b.Property<string>("CenterPhone")
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<DateTimeOffset>("ContactedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid>("IncidentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("InjuryRecordId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<DateTimeOffset>("RecordedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Responsible")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid?>("UpdatedByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("ReferralId");
+
+                    b.HasIndex("CalledByUserId");
+
+                    b.HasIndex("InjuryRecordId");
+
+                    b.HasIndex("IncidentId", "InjuryRecordId", "ContactedAtUtc");
+
+                    b.ToTable("MedicalReferrals", (string)null);
+                });
+
             modelBuilder.Entity("Univalle.Emergencias.Api.Models.ScheduleException", b =>
                 {
                     b.Property<Guid>("ScheduleExceptionId")
@@ -924,6 +1041,9 @@ namespace Univalle.Emergencias.Api.Data.Migrations
                     b.Property<Guid>("IncidentId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<int>("Number")
+                        .HasColumnType("int");
+
                     b.Property<DateTimeOffset?>("UpdatedAtUtc")
                         .HasColumnType("datetimeoffset");
 
@@ -933,6 +1053,9 @@ namespace Univalle.Emergencias.Api.Data.Migrations
                     b.HasKey("ReportId");
 
                     b.HasIndex("IncidentId")
+                        .IsUnique();
+
+                    b.HasIndex("Number")
                         .IsUnique();
 
                     b.ToTable("IncidentFinalReports", (string)null);
@@ -964,6 +1087,24 @@ namespace Univalle.Emergencias.Api.Data.Migrations
                     b.HasIndex("IncidentId", "CreatedAtUtc");
 
                     b.ToTable("IncidentSuggestions", (string)null);
+                });
+
+            modelBuilder.Entity("Univalle.Emergencias.Api.Suggestions.SuggestionMailboxClosure", b =>
+                {
+                    b.Property<Guid>("IncidentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("ClosedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<Guid>("ClosedByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("IncidentId");
+
+                    b.HasIndex("ClosedByUserId");
+
+                    b.ToTable("SuggestionMailboxClosures", (string)null);
                 });
 
             modelBuilder.Entity("Univalle.Emergencias.Api.Coordination.SpecialtyResult", b =>
@@ -1048,6 +1189,42 @@ namespace Univalle.Emergencias.Api.Data.Migrations
                     b.Navigation("Incident");
                 });
 
+            modelBuilder.Entity("Univalle.Emergencias.Api.Locations.LiveLocation", b =>
+                {
+                    b.HasOne("Univalle.Emergencias.Api.Incidents.Incident", null)
+                        .WithMany()
+                        .HasForeignKey("IncidentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Univalle.Emergencias.Api.Identity.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Univalle.Emergencias.Api.Medical.MedicalReferral", b =>
+                {
+                    b.HasOne("Univalle.Emergencias.Api.Identity.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("CalledByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Univalle.Emergencias.Api.Incidents.Incident", null)
+                        .WithMany()
+                        .HasForeignKey("IncidentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Univalle.Emergencias.Api.Diana.InjuryRecord", null)
+                        .WithMany()
+                        .HasForeignKey("InjuryRecordId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Univalle.Emergencias.Api.Reports.IncidentFinalReport", b =>
                 {
                     b.HasOne("Univalle.Emergencias.Api.Incidents.Incident", null)
@@ -1074,6 +1251,21 @@ namespace Univalle.Emergencias.Api.Data.Migrations
                     b.Navigation("Author");
 
                     b.Navigation("Incident");
+                });
+
+            modelBuilder.Entity("Univalle.Emergencias.Api.Suggestions.SuggestionMailboxClosure", b =>
+                {
+                    b.HasOne("Univalle.Emergencias.Api.Identity.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("ClosedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Univalle.Emergencias.Api.Incidents.Incident", null)
+                        .WithOne()
+                        .HasForeignKey("Univalle.Emergencias.Api.Suggestions.SuggestionMailboxClosure", "IncidentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Univalle.Emergencias.Api.Diana.Brigade", b =>

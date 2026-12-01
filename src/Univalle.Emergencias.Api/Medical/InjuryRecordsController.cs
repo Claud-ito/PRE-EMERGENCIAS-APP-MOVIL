@@ -125,7 +125,8 @@ public sealed class InjuryRecordsController(AppDbContext db, IAuditTrail audit, 
                              ModuleName = module == null ? null : module.Name,
                              FloorName = floor == null ? null : floor.Name
                          }).SingleOrDefaultAsync(ct);
-        if (row is null) return NotFound();
+        if (row is null)
+            return Fail(404, ApiErrorCodes.NotFound, "La ficha no existe en este incidente. Actualiza la lista y vuelve a intentarlo.");
         var names = await UsernamesAsync([row.record.PhysicianUserId], ct);
         var r = row.record;
         await audit.RecordAsync(new AuditWriteRequest(actor.UserId, AuditActorKind.User,

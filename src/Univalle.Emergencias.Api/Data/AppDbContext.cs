@@ -47,6 +47,19 @@ public sealed class AppDbContext(
         Set<AuthorizedEmail>();
 
     // V5 - ALEJANDRO: informe final del incidente (RF21)
+    public DbSet<Suggestions.SuggestionMailboxClosure> SuggestionMailboxClosures =>
+        Set<Suggestions.SuggestionMailboxClosure>();
+
+    // SPRINT 3 - ALEJANDRO: derivaciones (RF14) y ubicación (RF18)
+    public DbSet<Medical.MedicalReferral> MedicalReferrals =>
+        Set<Medical.MedicalReferral>();
+
+    public DbSet<Locations.LiveLocation> LiveLocations =>
+        Set<Locations.LiveLocation>();
+
+    public DbSet<Locations.LocationTrackingSettings> LocationTrackingSettings =>
+        Set<Locations.LocationTrackingSettings>();
+
     public DbSet<Reports.IncidentFinalReport> IncidentFinalReports =>
         Set<Reports.IncidentFinalReport>();
 

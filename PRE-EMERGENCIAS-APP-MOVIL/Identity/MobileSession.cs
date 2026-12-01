@@ -9,7 +9,7 @@ using Univalle.Emergencias.Contracts.Identity;
 
 namespace PRE_EMERGENCIAS_APP_MOVIL.Identity;
 
-public sealed record MobileLoginResult(bool Succeeded, string Message);
+public sealed record MobileLoginResult(bool Succeeded, string Message, bool SignedIn = false);
 
 /// <summary>Conserva solo el token en almacenamiento protegido; la API valida cada operación.</summary>
 public sealed class MobileSession(HttpClient http, IApiEndpointSettings settings)
@@ -33,10 +33,25 @@ public sealed class MobileSession(HttpClient http, IApiEndpointSettings settings
         {
             using var response = await http.PostAsJsonAsync(new Uri(new Uri(baseUrl + "/"), AuthRoutes.Register),
                 new RegisterAccountRequest(email?.Trim(), username?.Trim(), password, kind, role), Json);
-            if (response.IsSuccessStatusCode) return new(true, "Enviamos un código a tu correo. Revisa también spam.");
-            return new(false, await ReadErrorAsync(response));
+            if (!response.IsSuccessStatusCode) return new(false, await ReadErrorAsync(response));
+            // Comunidad: 200 con la sesión ya abierta. Administrativo: 202 y se espera el código.
+            if (response.StatusCode != HttpStatusCode.OK)
+                return new(true, "Enviamos un código a tu correo institucional. Vence en 10 minutos; revisa también spam.");
+            var login = await response.Content.ReadFromJsonAsync<LoginResponse>(Json);
+            if (login is null || string.IsNullOrWhiteSpace(login.AccessToken)) return new(false, "La respuesta de acceso está incompleta.");
+            await SaveRegisteredSessionAsync(login, baseUrl);
+            return new(true, "Cuenta de Comunidad creada. Sesión iniciada.", SignedIn: true);
         }
         catch (HttpRequestException) { return new(false, "No se pudo conectar con el servidor."); }
+        catch (Exception) { return new(false, "No se pudo guardar la sesión en este dispositivo."); }
+    }
+
+    private async Task SaveRegisteredSessionAsync(LoginResponse login, string baseUrl)
+    {
+        Preferences.Default.Set(InitializedKey, true);
+        await SecureStorage.Default.SetAsync(TokenKey, login.AccessToken);
+        await SecureStorage.Default.SetAsync(EndpointKey, baseUrl);
+        SetUser(login.User);
     }
 
     public async Task<MobileLoginResult> VerifyRegistrationAsync(string? email, string? code)
@@ -49,11 +64,8 @@ public sealed class MobileSession(HttpClient http, IApiEndpointSettings settings
             if (!response.IsSuccessStatusCode) return new(false, await ReadErrorAsync(response));
             var login = await response.Content.ReadFromJsonAsync<LoginResponse>(Json);
             if (login is null || string.IsNullOrWhiteSpace(login.AccessToken)) return new(false, "La respuesta de acceso está incompleta.");
-            Preferences.Default.Set(InitializedKey, true);
-            await SecureStorage.Default.SetAsync(TokenKey, login.AccessToken);
-            await SecureStorage.Default.SetAsync(EndpointKey, baseUrl);
-            SetUser(login.User);
-            return new(true, "Correo confirmado. Sesión iniciada.");
+            await SaveRegisteredSessionAsync(login, baseUrl);
+            return new(true, "Correo confirmado. Sesión iniciada.", SignedIn: true);
         }
         catch (HttpRequestException) { return new(false, "No se pudo conectar con el servidor."); }
         catch (Exception) { return new(false, "No se pudo guardar la sesión en este dispositivo."); }

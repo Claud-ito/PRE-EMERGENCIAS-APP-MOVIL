@@ -104,3 +104,67 @@ public sealed record InjuryRecordDocument(
     DateTimeOffset? UpdatedAtUtc,
     DateTimeOffset GeneratedAtUtc,
     bool IsRestrictedView);
+
+/// <summary>
+/// RF14: derivación y contacto médico externo por persona atendida. Si la ficha es de atención Interna no
+/// hay derivación; si es Externa, el médico registra cada llamada al centro (centro, responsable y hora).
+/// </summary>
+public static class MedicalReferralRoutes
+{
+    /// <summary>GET (médico o SySO/Mantenimiento): llamadas de una persona. POST (médico): registra una llamada.</summary>
+    public static string ForRecord(Guid incidentId, Guid recordId) =>
+        $"{InjuryRecordRoutes.Record(incidentId, recordId)}/referrals";
+
+    /// <summary>PUT (médico): corrige una llamada registrada.</summary>
+    public static string Referral(Guid incidentId, Guid recordId, Guid referralId) =>
+        $"{ForRecord(incidentId, recordId)}/{referralId}";
+
+    /// <summary>GET: constancia del incidente con el resumen clínico permitido y las llamadas de cada persona.</summary>
+    public static string ForIncident(Guid incidentId) =>
+        $"{ApiRoutes.ApiV1}/incidents/{incidentId}/medical-referrals";
+}
+
+public static class MedicalReferralLimits
+{
+    public const int CenterMaxLength = 150;
+    public const int ResponsibleMaxLength = 150;
+    public const int PhoneMaxLength = 30;
+    public const int NotesMaxLength = 500;
+}
+
+public static class MedicalReferralErrorCodes
+{
+    /// <summary>La ficha está marcada como atención Interna: primero hay que cambiarla a Externa.</summary>
+    public const string RecordIsInternalCare = "injury_record_internal_care";
+}
+
+/// <summary>
+/// Llamada del médico a un centro externo. <see cref="ContactedAtUtc"/> vacío = ahora; no puede ser futura
+/// ni anterior a la apertura del incidente. <see cref="Responsible"/> es la persona del centro que recibió el caso.
+/// </summary>
+public sealed record MedicalReferralInput(
+    string? CenterName,
+    string? Responsible,
+    DateTimeOffset? ContactedAtUtc = null,
+    string? CenterPhone = null,
+    string? Notes = null);
+
+public sealed record MedicalReferralView(
+    Guid ReferralId,
+    Guid IncidentId,
+    Guid InjuryRecordId,
+    string CenterName,
+    string Responsible,
+    string? CenterPhone,
+    string? Notes,
+    DateTimeOffset ContactedAtUtc,
+    Guid CalledByUserId,
+    string? CalledByUsername,
+    DateTimeOffset RecordedAtUtc,
+    DateTimeOffset? UpdatedAtUtc);
+
+/// <summary>Constancia por persona: resumen clínico permitido (cinco campos) y sus llamadas externas.</summary>
+public sealed record MedicalReferralRecordView(
+    InjuryRecordSummaryView Person,
+    bool Derived,
+    IReadOnlyList<MedicalReferralView> Contacts);
