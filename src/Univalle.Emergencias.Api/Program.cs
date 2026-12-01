@@ -146,6 +146,9 @@ builder.Services.AddScoped<AccountRegistrationService>();
 // código se escribe en el registro de la API (ver docs/AL06_Remitente_Correo.md).
 builder.Services.AddVerificationEmail(builder.Configuration, builder.Environment);
 
+// Buzón de sugerencias
+builder.Services.AddScoped<SuggestionService>();
+
 // ==========================================
 // SERVICIOS DE DIANA
 // ==========================================

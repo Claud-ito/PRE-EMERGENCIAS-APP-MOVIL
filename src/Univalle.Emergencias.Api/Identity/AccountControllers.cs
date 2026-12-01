@@ -27,7 +27,7 @@ public sealed class AuthController(
             : Ok(result);
     }
 
-    /// <summary>Inicia el registro y envía el código de verificación al correo.</summary>
+    /// <summary>Comunidad: crea la cuenta y abre la sesión. Administrativo: envía el código de verificación.</summary>
     [HttpPost("register")]
     public async Task<IActionResult> Register(RegisterAccountRequest request, CancellationToken cancellationToken) =>
         ToResult(await registration.StartAsync(request, cancellationToken));
@@ -86,9 +86,16 @@ public sealed class AuthController(
     {
         RegistrationResult.Pending pending => Accepted(pending.Value),
         RegistrationResult.Completed completed => Ok(completed.Value),
-        RegistrationResult.Failed failed => ProblemResult(failed.Status, failed.Code, failed.Title),
+        RegistrationResult.Failed failed => WithResend(ProblemResult(failed.Status, failed.Code, failed.Title), failed),
         _ => throw new InvalidOperationException()
     };
+
+    private static ObjectResult WithResend(ObjectResult result, RegistrationResult.Failed failed)
+    {
+        if (failed.ResendAvailableAtUtc is { } at && result.Value is ProblemDetails problem)
+            problem.Extensions["resendAvailableAtUtc"] = at;
+        return result;
+    }
 
     internal static ObjectResult ProblemResult(int status, string code, string title)
     {
@@ -117,17 +124,7 @@ public sealed class UsersController(
         string? email = null,
         CancellationToken cancellationToken = default)
     {
-        var query = db.Users.AsNoTracking().Where(x => x.DeletedAtUtc == null);
-        if (status == UserStatusFilter.Active) query = query.Where(x => x.IsActive);
-        if (status == UserStatusFilter.Inactive) query = query.Where(x => !x.IsActive);
-        if (role is not null) query = query.Where(x => x.Role == role);
-        var search = email?.Trim();
-        if (!string.IsNullOrEmpty(search))
-        {
-            var normalized = search.ToUpperInvariant();
-            query = query.Where(x => x.NormalizedEmail.Contains(normalized));
-        }
-        var users = await query
+        var users = await Filtered(db.Users.AsNoTracking(), new UserListFilter(status, role, email))
             .OrderBy(x => x.NormalizedEmail)
             .Select(x => new UserView(
                 x.UserId, x.Username, x.Email, x.Role,
@@ -151,7 +148,7 @@ public sealed class UsersController(
     [HttpDelete("{userId:guid}")]
     public async Task<IActionResult> Delete(Guid userId, CancellationToken cancellationToken)
     {
-        var actor = (AuthenticatedUser)HttpContext.Items[RequirePermissionAttribute.ActorKey]!;
+        var actor = Actor;
         if (actor.UserId == userId)
             return Conflict("No puedes eliminar tu propia cuenta.");
         var user = await db.Users.Include(x => x.Sessions).SingleOrDefaultAsync(
@@ -162,10 +159,85 @@ public sealed class UsersController(
                 "Solo se pueden eliminar cuentas que su titular marcó como Inactivas.");
 
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        await DeleteAccountAsync(user, actor.UserId, "user.delete", cancellationToken);
+        await tx.CommitAsync(cancellationToken);
+        return NoContent();
+    }
+
+    /// <summary>Vista previa de "Eliminar Todos" sobre el filtro actual.</summary>
+    [HttpPost("bulk-delete/preview")]
+    public async Task<IActionResult> BulkDeletePreview(UserListFilter filter, CancellationToken cancellationToken)
+    {
+        var (total, eligible) = await CountAsync(filter, cancellationToken);
+        return Ok(Preview(total, eligible));
+    }
+
+    /// <summary>
+    /// "Eliminar Todos": borra solo las cuentas Inactivas del filtro actual (nunca la propia) y conserva las
+    /// Activas. Exige el número confirmado en la vista previa para no borrar un resultado distinto.
+    /// </summary>
+    [HttpPost("bulk-delete")]
+    public async Task<IActionResult> BulkDelete(UserBulkDeleteRequest request, CancellationToken cancellationToken)
+    {
+        var actor = Actor;
+        var filter = request.Filter ?? new UserListFilter();
+        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        var (total, eligible) = await CountAsync(filter, cancellationToken);
+        if (eligible != request.ConfirmedEligible)
+            return AuthController.ProblemResult(409, AccountErrorCodes.BulkDeleteChanged,
+                $"La lista cambió: ahora hay {eligible} cuenta(s) inactiva(s) para eliminar. Revisa y confirma de nuevo.");
+        if (eligible == 0)
+            return Ok(new UserBulkDeleteResult(0, total, "No hay cuentas inactivas para eliminar en este filtro."));
+        var users = await Eligible(db.Users.Include(x => x.Sessions), filter).ToListAsync(cancellationToken);
+        foreach (var user in users)
+            await DeleteAccountAsync(user, actor.UserId, "user.bulk-delete", cancellationToken);
+        await tx.CommitAsync(cancellationToken);
+        return Ok(new UserBulkDeleteResult(users.Count, total - users.Count,
+            $"Se eliminaron {users.Count} cuenta(s) inactiva(s). Se conservaron {total - users.Count} cuenta(s) activa(s)."));
+    }
+
+    private AuthenticatedUser Actor => (AuthenticatedUser)HttpContext.Items[RequirePermissionAttribute.ActorKey]!;
+
+    internal static IQueryable<UserAccount> Filtered(IQueryable<UserAccount> users, UserListFilter filter)
+    {
+        var query = users.Where(x => x.DeletedAtUtc == null);
+        if (filter.Status == UserStatusFilter.Active) query = query.Where(x => x.IsActive);
+        if (filter.Status == UserStatusFilter.Inactive) query = query.Where(x => !x.IsActive);
+        if (filter.Role is not null) query = query.Where(x => x.Role == filter.Role);
+        var search = filter.Email?.Trim();
+        if (!string.IsNullOrEmpty(search))
+        {
+            var normalized = search.ToUpperInvariant();
+            query = query.Where(x => x.NormalizedEmail.Contains(normalized));
+        }
+        return query;
+    }
+
+    private IQueryable<UserAccount> Eligible(IQueryable<UserAccount> users, UserListFilter filter)
+    {
+        var actorId = Actor.UserId;
+        return Filtered(users, filter).Where(x => !x.IsActive && x.UserId != actorId);
+    }
+
+    private async Task<(int Total, int Eligible)> CountAsync(UserListFilter filter, CancellationToken cancellationToken) =>
+        (await Filtered(db.Users, filter).CountAsync(cancellationToken),
+         await Eligible(db.Users, filter).CountAsync(cancellationToken));
+
+    private static UserBulkDeletePreview Preview(int total, int eligible) => new(total, eligible, total - eligible,
+        eligible == 0
+            ? "No hay cuentas inactivas para eliminar en este filtro."
+            : $"Se eliminarán {eligible} cuenta(s) inactiva(s). {total - eligible} cuenta(s) activa(s) se conservarán. Esta acción no se puede deshacer.");
+
+    /// <summary>
+    /// Eliminación definitiva de una cuenta Inactiva: revoca sesiones y autorización administrativa y
+    /// conserva solo la referencia histórica mínima para incidentes, fichas e informes.
+    /// </summary>
+    private async Task DeleteAccountAsync(UserAccount user, Guid actorId, string action, CancellationToken cancellationToken)
+    {
         var now = clock.UtcNow.ToUniversalTime();
         var authorization = await db.AuthorizedEmails.SingleOrDefaultAsync(
             x => x.NormalizedEmail == user.NormalizedEmail, cancellationToken);
-        if (authorization is not null)
+        if (authorization is not null && user.Role != UserRole.ComunidadTestigo)
         {
             if (authorization.ModuleId is { } module && authorization.GetRoles().Contains(UserRole.LiderBrigada))
                 await BrigadeAssignmentHistory.CloseAsync(db, module, now, cancellationToken);
@@ -176,15 +248,12 @@ public sealed class UsersController(
             {
                 authorization.SetRoles([]);
                 authorization.UpdatedAtUtc = now;
-                authorization.UpdatedByUserId = actor.UserId;
+                authorization.UpdatedByUserId = actorId;
             }
         }
         AccountDeletion.Apply(user, now);
         await audit.RecordAsync(new AuditWriteRequest(
-            actor.UserId, AuditActorKind.User, "user.delete", "UserAccount", userId),
-            cancellationToken);
-        await tx.CommitAsync(cancellationToken);
-        return NoContent();
+            actorId, AuditActorKind.User, action, "UserAccount", user.UserId), cancellationToken);
     }
 
     private static UserView ToView(UserAccount user) =>
@@ -400,7 +469,8 @@ public sealed class AuthorizedEmailsController(
         var error = AccountValidation.Email(input.Email);
         if (error is not null) return Bad(error);
         if (!settings.Value.IsInstitutional(input.Email!))
-            return Bad("Usa un correo institucional para una cuenta administrativa.");
+            return AuthController.ProblemResult(400, AccountErrorCodes.EmailNotInstitutional,
+                $"Solo se autorizan correos institucionales UNIVALLE (@{settings.Value.EffectiveDomains[0]}).");
         if (input.Roles is null || input.Roles.Count == 0)
             return Bad("Autoriza al menos un rol administrativo.");
         if (input.Roles.Any(x => !AuthorizedRoles.Administrative.Contains(x)))
@@ -411,6 +481,13 @@ public sealed class AuthorizedEmailsController(
         if (input.BrigadeId is { } brigadeId
             && !await db.Set<Brigade>().AnyAsync(x => x.BrigadeId == brigadeId && (input.ModuleId == null || x.ModuleId == input.ModuleId), cancellationToken))
             return Bad("La brigada indicada no existe.");
+        // Una cuenta Comunidad no se transforma: primero se marca Inactiva y se elimina.
+        var normalized = AccountValidation.Normalize(input.Email!);
+        if (await db.Users.AnyAsync(x => x.NormalizedEmail == normalized && x.DeletedAtUtc == null
+                && x.Role == UserRole.ComunidadTestigo, cancellationToken))
+            return AuthController.ProblemResult(409, AccountErrorCodes.EmailHasCommunityAccount,
+                "Ese correo tiene una cuenta de Comunidad. La persona debe marcarla como Inactiva y SySO/Mantenimiento " +
+                "debe eliminarla antes de autorizar el correo; luego la persona se registra como Administrativa.");
         return null;
     }
 

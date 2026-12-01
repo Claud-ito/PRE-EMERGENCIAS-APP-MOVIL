@@ -119,7 +119,7 @@ public sealed class InjuryRecordsPage : DianaPage
 
     private async Task DownloadAsync(InjuryRecordView item)
     {
-        var doc = await Api.GetAsync<InjuryRecordDocument>(InjuryRecordRoutes.Document(item.IncidentId, item.InjuryRecordId).Replace("/api/v1/", ""));
+        var doc = await Api.GetAsync<InjuryRecordDocument>(InjuryRecordRoutes.Document(item.IncidentId, item.InjuryRecordId));
         await PrintablePdf.ShareAsync("Ficha_medica", [
             "FICHA DE ATENCION — UNIVALLE, Santa Cruz", $"Incidente: {doc.IncidentType} · {doc.ModuleName} · {doc.FloorName}",
             $"Fecha: {doc.IncidentOpenedAtUtc.ToOffset(TimeSpan.FromHours(-4)):dd/MM/yyyy HH:mm}", $"Nombre: {doc.PatientName}",

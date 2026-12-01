@@ -24,6 +24,11 @@ public sealed class SuggestionTests
         Assert.True(SuggestionWindow.CanWrite(closed, closed.AddHours(6).AddTicks(-1)));
         Assert.False(SuggestionWindow.CanWrite(closed, closed.AddHours(6)));
         Assert.False(SuggestionWindow.CanWrite(closed, closed.AddHours(6).AddTicks(1)));
+        // Sprint 3: el cierre anticipado termina el plazo antes de las seis horas.
+        var early = closed.AddHours(2);
+        Assert.Equal(early, SuggestionWindow.WriteUntilUtc(closed, early));
+        Assert.True(SuggestionWindow.CanWrite(closed, early.AddTicks(-1), early));
+        Assert.False(SuggestionWindow.CanWrite(closed, early, early));
     }
 
     [Fact]
@@ -81,8 +86,9 @@ public sealed class SuggestionTests
         var reader = new EfIncidentReader(db);
         var incident = await reader.GetByIdAsync(incidentId);
         Assert.NotNull(incident);
+        var audit = new EfAuditTrail(db, clock);
         var service = new SuggestionService(
-            db, new LocationCatalog(db), clock, new EfAuditTrail(db, clock));
+            db, new LocationCatalog(db), clock, audit, new Univalle.Emergencias.Api.Reports.IncidentFinalReportService(db, clock, audit));
         var optionsList = await service.ListClosedAsync(CancellationToken.None);
         Assert.Equal("Módulo Uno", Assert.Single(optionsList).ModuleName);
 
@@ -96,7 +102,9 @@ public sealed class SuggestionTests
         var rejected = await service.WriteAsync(
             incident, authorId, "Fuera de plazo", CancellationToken.None);
         Assert.Equal(SuggestionErrorCodes.WindowClosed, rejected.ErrorCode);
-        var thread = await service.ReadAsync(incident, CancellationToken.None);
+        var thread = await service.ReadAsync(incident,
+            new AuthenticatedUser(authorId, true, UserRole.ComunidadTestigo, RolePermissions.For(UserRole.ComunidadTestigo)),
+            CancellationToken.None);
         Assert.False(thread.CanWrite);
         Assert.Equal(closed.AddHours(6), thread.WriteUntilUtc);
         // V5: la identidad visible es el nombre de usuario.

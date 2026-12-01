@@ -44,7 +44,9 @@ public sealed class OperationsController(AppDbContext db, IServerClock clock, IB
         if (incident == null) return NotFound();
         if (incident.CurrentCoordinatorUserId != Actor) return StatusCode(403);
         var entries = await db.OperationalEntries.AsNoTracking().Where(x => x.IncidentId == id).ToListAsync(ct);
-        return Ok(new { incident.Status, incident.ClosedByUserId, incident.ClosedAtUtc, incident.MailboxClosedAtUtc,
+        var mailboxClosedAtUtc = await db.SuggestionMailboxClosures.Where(x => x.IncidentId == id)
+            .Select(x => (DateTimeOffset?)x.ClosedAtUtc).SingleOrDefaultAsync(ct);
+        return Ok(new { incident.Status, incident.ClosedByUserId, incident.ClosedAtUtc, MailboxClosedAtUtc = mailboxClosedAtUtc,
             InitialSeverity = await db.IncidentReports.Where(x => x.IncidentId == id && x.IsInitial)
                 .Select(x => (PreliminarySeverity?)x.PreliminarySeverity).SingleOrDefaultAsync(ct),
             Entries = entries.OrderBy(x => x.RecordedAtUtc).ThenBy(x => x.RequestId) });
@@ -114,17 +116,17 @@ public sealed class OperationsController(AppDbContext db, IServerClock clock, IB
     }
 
     [HttpPost("mailbox/close")]
-    public async Task<IActionResult> CloseMailbox(Guid id, CancellationToken ct)
+    public async Task<IActionResult> CloseMailbox(Guid id, [FromServices] IIncidentReader reader,
+        [FromServices] Suggestions.SuggestionService suggestions, CancellationToken ct)
     {
-        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-        var incident = await LockAsync(id, ct);
+        var incident = await reader.GetByIdAsync(id, ct);
         if (incident == null) return NotFound();
         if (incident.CurrentCoordinatorUserId != Actor) return StatusCode(403);
         if (incident.ClosedAtUtc == null) return Conflict();
-        if (incident.MailboxClosedAtUtc == null && clock.UtcNow < incident.ClosedAtUtc.Value.AddHours(6))
-            incident.MailboxClosedAtUtc = clock.UtcNow;
-        await db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
-        return NoContent();
+        var actor = (AuthenticatedUser)HttpContext.Items[RequirePermissionAttribute.ActorKey]!;
+        var result = await suggestions.CloseMailboxAsync(incident, actor, ct);
+        if (result.Status == 200 || result.ErrorCode == Contracts.Suggestions.SuggestionErrorCodes.MailboxAlreadyClosed)
+            return NoContent();
+        return StatusCode(result.Status, result.ErrorTitle);
     }
 }

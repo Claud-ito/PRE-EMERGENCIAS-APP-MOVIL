@@ -89,7 +89,39 @@ public sealed class IdentityTests
     }
 
     [Fact]
-    public async Task CommunityRegistrationNeedsTheSingleUseCodeAndThenSignsIn()
+    public async Task CommunityRegistersWithoutACodeButNotWithAnAdministrativeEmail()
+    {
+        await using var connection = await OpenAsync();
+        var clock = new SystemServerClock(new ManualTimeProvider(new DateTimeOffset(2026, 11, 20, 10, 0, 0, TimeSpan.Zero)));
+        await using var db = NewDb(connection);
+        var sender = new RecordingEmailSender();
+        var registration = Registration(db, clock, sender);
+
+        // Comunidad se registra con cualquier correo y entra de inmediato, sin código.
+        var request = new RegisterAccountRequest("persona@gmail.com", "persona.uno", Password, AccountKind.Comunidad);
+        var completed = Assert.IsType<RegistrationResult.Completed>(await registration.StartAsync(request));
+        Assert.Empty(sender.Codes);
+        Assert.Equal(UserRole.ComunidadTestigo, completed.Value.User.Role);
+        var user = await db.Users.SingleAsync();
+        Assert.Null(user.EmailVerifiedAtUtc);
+        Assert.Equal(user.UserId, (await Identity(db, clock, completed.Value.AccessToken).GetCurrentAsync())?.UserId);
+        Assert.Equal(AccountErrorCodes.EmailAlreadyRegistered,
+            Assert.IsType<RegistrationResult.Failed>(await registration.StartAsync(request)).Code);
+        Assert.Equal(AccountErrorCodes.UsernameTaken, Assert.IsType<RegistrationResult.Failed>(
+            await registration.StartAsync(request with { Email = "otra@gmail.com" })).Code);
+
+        // Un correo de la lista autorizada solo abre una cuenta Administrativa.
+        await Authorize(db, clock, "brigadista@univalle.edu", UserRole.Brigadista);
+        var reserved = Assert.IsType<RegistrationResult.Failed>(await registration.StartAsync(
+            new RegisterAccountRequest("Brigadista@univalle.edu", "brigadista", Password, AccountKind.Comunidad)));
+        Assert.Equal(AccountErrorCodes.EmailReservedForAdministrative, reserved.Code);
+        Assert.Equal(AccountErrorCodes.RoleNotAuthorized, Assert.IsType<RegistrationResult.Failed>(await registration.StartAsync(
+            new RegisterAccountRequest("x@gmail.com", "x.uno", Password, AccountKind.Comunidad, UserRole.Medico))).Code);
+        Assert.Single(await db.Users.ToListAsync());
+    }
+
+    [Fact]
+    public async Task AdministrativeCodeIsInstitutionalSingleUseAndRateLimited()
     {
         await using var connection = await OpenAsync();
         var provider = new ManualTimeProvider(new DateTimeOffset(2026, 11, 20, 10, 0, 0, TimeSpan.Zero));
@@ -97,41 +129,51 @@ public sealed class IdentityTests
         await using var db = NewDb(connection);
         var sender = new RecordingEmailSender();
         var registration = Registration(db, clock, sender);
+        await Authorize(db, clock, "persona@gmail.com", UserRole.Brigadista);
+        await Authorize(db, clock, "persona@univalle.edu", UserRole.Brigadista);
 
-        // Comunidad se registra con cualquier correo.
-        var request = new RegisterAccountRequest("persona@gmail.com", "persona.uno", Password, AccountKind.Comunidad);
+        var notInstitutional = Assert.IsType<RegistrationResult.Failed>(await registration.StartAsync(
+            new RegisterAccountRequest("persona@gmail.com", "persona.uno", Password, AccountKind.Administrativo, UserRole.Brigadista)));
+        Assert.Equal(AccountErrorCodes.EmailNotInstitutional, notInstitutional.Code);
+        Assert.Contains("@univalle.edu", notInstitutional.Title);
+
+        var request = new RegisterAccountRequest("persona@univalle.edu", "persona.uno", Password, AccountKind.Administrativo, UserRole.Brigadista);
         var pending = Assert.IsType<RegistrationResult.Pending>(await registration.StartAsync(request));
-        Assert.Equal(provider.GetUtcNow().AddMinutes(15), pending.Value.CodeExpiresAtUtc);
+        Assert.Equal(provider.GetUtcNow().AddMinutes(10), pending.Value.CodeExpiresAtUtc);
+        Assert.Equal(provider.GetUtcNow().AddMinutes(1), pending.Value.ResendAvailableAtUtc);
         Assert.Empty(await db.Users.ToListAsync());
         var code = Assert.Single(sender.Codes);
         Assert.Matches("^[0-9]{6}$", code);
         Assert.DoesNotContain(code, (await db.PendingRegistrations.SingleAsync()).CodeHash);
 
-        // El reenvío respeta la espera mínima.
+        // El reenvío respeta el minuto de espera también en la API.
+        provider.Advance(TimeSpan.FromSeconds(20));
         var tooSoon = Assert.IsType<RegistrationResult.Failed>(
-            await registration.ResendAsync(new ResendRegistrationCodeRequest("persona@gmail.com")));
+            await registration.ResendAsync(new ResendRegistrationCodeRequest("persona@univalle.edu")));
         Assert.Equal(AccountErrorCodes.ResendTooSoon, tooSoon.Code);
+        Assert.Equal(pending.Value.ResendAvailableAtUtc, tooSoon.ResendAvailableAtUtc);
+        Assert.Contains("40 segundos", tooSoon.Title);
+        Assert.Equal(AccountErrorCodes.ResendTooSoon,
+            Assert.IsType<RegistrationResult.Failed>(await registration.StartAsync(request)).Code);
 
         var wrong = code == "000000" ? "000001" : "000000";
         var rejected = Assert.IsType<RegistrationResult.Failed>(
-            await registration.VerifyAsync(new VerifyRegistrationRequest("persona@gmail.com", wrong)));
+            await registration.VerifyAsync(new VerifyRegistrationRequest("persona@univalle.edu", wrong)));
         Assert.Equal(AccountErrorCodes.InvalidCode, rejected.Code);
+        Assert.Contains("4 intentos", rejected.Title);
 
         var completed = Assert.IsType<RegistrationResult.Completed>(
-            await registration.VerifyAsync(new VerifyRegistrationRequest("PERSONA@gmail.com", code)));
-        Assert.Equal(UserRole.ComunidadTestigo, completed.Value.User.Role);
-        Assert.Equal("persona.uno", completed.Value.User.Username);
+            await registration.VerifyAsync(new VerifyRegistrationRequest("PERSONA@univalle.edu", code)));
+        Assert.Equal(UserRole.Brigadista, completed.Value.User.Role);
         var user = await db.Users.SingleAsync();
         Assert.NotNull(user.EmailVerifiedAtUtc);
         Assert.Equal("persona.uno", user.FullName);
-        Assert.Equal(user.UserId, (await Identity(db, clock, completed.Value.AccessToken).GetCurrentAsync())?.UserId);
 
         // El código es de un solo uso.
         var reused = Assert.IsType<RegistrationResult.Failed>(
-            await registration.VerifyAsync(new VerifyRegistrationRequest("persona@gmail.com", code)));
+            await registration.VerifyAsync(new VerifyRegistrationRequest("persona@univalle.edu", code)));
         Assert.Equal(AccountErrorCodes.RegistrationNotFound, reused.Code);
-        var duplicate = Assert.IsType<RegistrationResult.Failed>(await registration.StartAsync(request));
-        Assert.Equal(409, duplicate.Status);
+        Assert.Equal(409, Assert.IsType<RegistrationResult.Failed>(await registration.StartAsync(request)).Status);
     }
 
     [Fact]
@@ -143,24 +185,27 @@ public sealed class IdentityTests
         await using var db = NewDb(connection);
         var sender = new RecordingEmailSender();
         var registration = Registration(db, clock, sender);
-        var request = new RegisterAccountRequest("expira@gmail.com", "expira", Password, AccountKind.Comunidad);
+        await Authorize(db, clock, "expira@univalle.edu", UserRole.Medico);
+        var request = new RegisterAccountRequest("expira@univalle.edu", "expira", Password, AccountKind.Administrativo, UserRole.Medico);
         Assert.IsType<RegistrationResult.Pending>(await registration.StartAsync(request));
 
-        provider.Advance(TimeSpan.FromMinutes(16));
+        provider.Advance(TimeSpan.FromMinutes(10));
         var expired = Assert.IsType<RegistrationResult.Failed>(
-            await registration.VerifyAsync(new VerifyRegistrationRequest("expira@gmail.com", sender.Codes[^1])));
+            await registration.VerifyAsync(new VerifyRegistrationRequest("expira@univalle.edu", sender.Codes[^1])));
         Assert.Equal(AccountErrorCodes.CodeExpired, expired.Code);
 
         Assert.IsType<RegistrationResult.Pending>(
-            await registration.ResendAsync(new ResendRegistrationCodeRequest("expira@gmail.com")));
+            await registration.ResendAsync(new ResendRegistrationCodeRequest("expira@univalle.edu")));
         var fresh = sender.Codes[^1];
         var wrong = fresh == "111111" ? "222222" : "111111";
+        RegistrationResult.Failed? last = null;
         for (var i = 0; i < 5; i++)
-            Assert.IsType<RegistrationResult.Failed>(
-                await registration.VerifyAsync(new VerifyRegistrationRequest("expira@gmail.com", wrong)));
+            last = Assert.IsType<RegistrationResult.Failed>(
+                await registration.VerifyAsync(new VerifyRegistrationRequest("expira@univalle.edu", wrong)));
+        Assert.Equal(AccountErrorCodes.CodeAttemptsExhausted, last!.Code);
         Assert.Empty(await db.PendingRegistrations.ToListAsync());
         Assert.IsType<RegistrationResult.Failed>(
-            await registration.VerifyAsync(new VerifyRegistrationRequest("expira@gmail.com", fresh)));
+            await registration.VerifyAsync(new VerifyRegistrationRequest("expira@univalle.edu", fresh)));
         Assert.Empty(await db.Users.ToListAsync());
     }
 
@@ -170,12 +215,25 @@ public sealed class IdentityTests
         await using var connection = await OpenAsync();
         var clock = new SystemServerClock(new ManualTimeProvider(new DateTimeOffset(2026, 11, 20, 10, 0, 0, TimeSpan.Zero)));
         await using var db = NewDb(connection);
+        await Authorize(db, clock, "persona@univalle.edu", UserRole.Brigadista);
         var registration = Registration(db, clock, new RecordingEmailSender { Fail = true });
         var result = Assert.IsType<RegistrationResult.Failed>(await registration.StartAsync(
-            new RegisterAccountRequest("persona@gmail.com", "persona", Password, AccountKind.Comunidad)));
+            new RegisterAccountRequest("persona@univalle.edu", "persona", Password, AccountKind.Administrativo, UserRole.Brigadista)));
         Assert.Equal(503, result.Status);
         Assert.Equal(AccountErrorCodes.EmailSenderUnavailable, result.Code);
         Assert.Empty(await db.PendingRegistrations.ToListAsync());
+    }
+
+    private static async Task Authorize(AppDbContext db, IServerClock clock, string email, params UserRole[] roles)
+    {
+        var row = new AuthorizedEmail
+        {
+            AuthorizedEmailId = Guid.NewGuid(), Email = email, NormalizedEmail = email.ToUpperInvariant(),
+            CreatedAtUtc = clock.UtcNow, UpdatedAtUtc = clock.UtcNow
+        };
+        row.SetRoles(roles);
+        db.AuthorizedEmails.Add(row);
+        await db.SaveChangesAsync();
     }
 
     [Fact]
@@ -351,6 +409,79 @@ public sealed class IdentityTests
         Assert.Equal(409, Assert.IsType<ObjectResult>(await emails.Delete(ownView.AuthorizedEmailId, default)).StatusCode);
         Assert.IsType<NoContentResult>(await emails.Delete(view.AuthorizedEmailId, default));
         Assert.Single(await db.AuthorizedEmails.ToListAsync());
+    }
+
+    [Fact]
+    public async Task BulkDeleteRemovesOnlyInactiveAccountsOfTheCurrentFilter()
+    {
+        await using var connection = await OpenAsync();
+        var clock = new SystemServerClock(new ManualTimeProvider(new DateTimeOffset(2026, 12, 1, 11, 0, 0, TimeSpan.Zero)));
+        await using var db = NewDb(connection);
+        var manager = CreateUser(clock, "siso", UserRole.SySO);
+        var activeWitness = CreateUser(clock, "activo", UserRole.ComunidadTestigo);
+        var inactiveWitness = CreateUser(clock, "inactivo", UserRole.ComunidadTestigo);
+        var inactiveMedic = CreateUser(clock, "medico", UserRole.Medico);
+        inactiveWitness.IsActive = inactiveMedic.IsActive = false;
+        db.Users.AddRange(manager, activeWitness, inactiveWitness, inactiveMedic);
+        await db.SaveChangesAsync();
+        var users = new UsersController(db, clock, new EfAuditTrail(db, clock));
+        Attach(users, manager);
+
+        var filter = new UserListFilter(Role: UserRole.ComunidadTestigo);
+        var preview = Assert.IsType<UserBulkDeletePreview>(
+            Assert.IsType<OkObjectResult>(await users.BulkDeletePreview(filter, default)).Value);
+        Assert.Equal((2, 1, 1), (preview.Total, preview.Eligible, preview.NotEligible));
+
+        // Si la confirmación no coincide con lo que hay ahora, no se borra nada.
+        var changed = Assert.IsType<ObjectResult>(await users.BulkDelete(new UserBulkDeleteRequest(filter, 2), default));
+        Assert.Equal(409, changed.StatusCode);
+        Assert.Equal(4, Listed(await users.List()).Count);
+
+        var result = Assert.IsType<UserBulkDeleteResult>(Assert.IsType<OkObjectResult>(
+            await users.BulkDelete(new UserBulkDeleteRequest(filter, preview.Eligible), default)).Value);
+        Assert.Equal((1, 1), (result.Deleted, result.Kept));
+        var remaining = Listed(await users.List());
+        Assert.DoesNotContain(remaining, x => x.UserId == inactiveWitness.UserId);
+        // El médico inactivo queda fuera del filtro de rol y la cuenta activa se conserva.
+        Assert.Contains(remaining, x => x.UserId == inactiveMedic.UserId);
+        Assert.Contains(remaining, x => x.UserId == activeWitness.UserId);
+        Assert.Equal("inactivo", (await db.Users.SingleAsync(x => x.UserId == inactiveWitness.UserId)).Username);
+        Assert.Contains(await db.AuditEntries.ToListAsync(), x => x.Action == "user.bulk-delete");
+    }
+
+    [Fact]
+    public async Task CommunityAccountMustBeDeletedBeforeItsEmailIsAuthorized()
+    {
+        await using var connection = await OpenAsync();
+        var clock = new SystemServerClock(new ManualTimeProvider(new DateTimeOffset(2026, 12, 1, 11, 0, 0, TimeSpan.Zero)));
+        await using var db = NewDb(connection);
+        var manager = CreateUser(clock, "siso", UserRole.SySO);
+        db.Users.Add(manager);
+        await db.SaveChangesAsync();
+        var sender = new RecordingEmailSender();
+        var registration = Registration(db, clock, sender);
+        var community = Assert.IsType<RegistrationResult.Completed>(await registration.StartAsync(
+            new RegisterAccountRequest("ana@univalle.edu", "ana", Password, AccountKind.Comunidad)));
+        var emails = AuthorizedEmails(db, clock, manager);
+        var input = new AuthorizedEmailInput("ana@univalle.edu", [UserRole.Medico]);
+
+        var blocked = Assert.IsType<ObjectResult>(await emails.Create(input, default));
+        Assert.Equal(AccountErrorCodes.EmailHasCommunityAccount,
+            Assert.IsType<ProblemDetails>(blocked.Value).Extensions["code"]);
+
+        // La persona marca su cuenta Inactiva, SySO la elimina, autoriza el correo y se registra de nuevo.
+        var account = await db.Users.SingleAsync(x => x.UserId == community.Value.User.UserId);
+        account.IsActive = false;
+        await db.SaveChangesAsync();
+        var users = new UsersController(db, clock, new EfAuditTrail(db, clock));
+        Attach(users, manager);
+        Assert.IsType<NoContentResult>(await users.Delete(account.UserId, default));
+        Assert.IsType<CreatedAtActionResult>(await emails.Create(input, default));
+        Assert.IsType<RegistrationResult.Pending>(await registration.StartAsync(
+            new RegisterAccountRequest("ana@univalle.edu", "ana.medico", Password, AccountKind.Administrativo, UserRole.Medico)));
+        var admin = Assert.IsType<RegistrationResult.Completed>(await registration.VerifyAsync(new("ana@univalle.edu", sender.Codes[^1])));
+        Assert.Equal(UserRole.Medico, admin.Value.User.Role);
+        Assert.NotEqual(account.UserId, admin.Value.User.UserId);
     }
 
     private static List<UserView> Listed(IActionResult result) =>

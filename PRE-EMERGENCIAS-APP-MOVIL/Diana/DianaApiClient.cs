@@ -33,11 +33,22 @@ public sealed class DianaApiClient(
     public async Task SendAsync(HttpMethod method, string route, object? data = null) {
         using var response = await SendCoreAsync(method, route, data);
     }
+    /// <summary>
+    /// Acepta rutas relativas ("incidents/...") y las de Contracts, que ya traen "api/v1/".
+    /// Antes la ficha PDF pedía /api/v1/api/v1/... y recibía 404.
+    /// </summary>
+    internal static string Relative(string route)
+    {
+        var clean = route.TrimStart('/');
+        var prefix = Univalle.Emergencias.Contracts.Common.ApiRoutes.ApiV1 + "/";
+        return clean.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? clean[prefix.Length..] : clean;
+    }
+
     private async Task<HttpResponseMessage> SendCoreAsync(HttpMethod method, string route, object? data) {
         var user = await session.GetCurrentAsync();
         if (user is null || !user.IsActive) throw new InvalidOperationException("Inicia sesión con una cuenta activa.");
         if (!ApiEndpointSettings.TryNormalize(settings.CurrentUrl, out var address, out var error)) throw new InvalidOperationException(error);
-        using var request = new HttpRequestMessage(method, address + "/api/v1/" + route);
+        using var request = new HttpRequestMessage(method, address + "/api/v1/" + Relative(route));
         if (data is not null) request.Content = JsonContent.Create(data, options: Json);
         await session.AuthorizeAsync(request);
         var response = await http.SendAsync(request);

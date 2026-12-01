@@ -24,8 +24,22 @@ public sealed class SuggestionsController(
     {
         var incident = await incidents.GetByIdAsync(incidentId, cancellationToken);
         var error = ValidateClosed(incident);
-        return error ?? Ok(await suggestions.ReadAsync(incident!, cancellationToken));
+        return error ?? Ok(await suggestions.ReadAsync(incident!, Actor, cancellationToken));
     }
+
+    /// <summary>Cierre anticipado del buzón por el SySO/Mantenimiento asignado; crea el informe final.</summary>
+    [HttpPost("incidents/{incidentId:guid}/close")]
+    [RequirePermission(PermissionCodes.CoordinateAssignedIncident)]
+    public async Task<IActionResult> CloseMailbox(Guid incidentId, CancellationToken cancellationToken)
+    {
+        var incident = await incidents.GetByIdAsync(incidentId, cancellationToken);
+        var error = ValidateClosed(incident);
+        if (error is not null) return error;
+        var result = await suggestions.CloseMailboxAsync(incident!, Actor, cancellationToken);
+        return result.Value is not null ? Ok(result.Value) : Error(result.Status, result.ErrorCode!, result.ErrorTitle!);
+    }
+
+    private AuthenticatedUser Actor => (AuthenticatedUser)HttpContext.Items[RequirePermissionAttribute.ActorKey]!;
 
     [HttpPost("incidents/{incidentId:guid}")]
     [RequirePermission(PermissionCodes.WriteSuggestions)]
@@ -39,16 +53,15 @@ public sealed class SuggestionsController(
         var incident = await incidents.GetByIdAsync(incidentId, cancellationToken);
         var error = ValidateClosed(incident);
         if (error is not null) return error;
-        var actor = (AuthenticatedUser)HttpContext.Items[RequirePermissionAttribute.ActorKey]!;
         var result = await suggestions.WriteAsync(
-            incident!, actor.UserId, text, cancellationToken);
+            incident!, Actor.UserId, text, cancellationToken);
         return result.ErrorCode switch
         {
             null => Created(SuggestionRoutes.Thread(incidentId), result.Value),
             ApiErrorCodes.Unauthenticated => Error(401, ApiErrorCodes.Unauthenticated,
                 "La cuenta dejó de estar activa."),
             _ => Error(409, SuggestionErrorCodes.WindowClosed,
-                "El plazo de seis horas para comentar terminó.")
+                result.ErrorTitle ?? "El buzón está cerrado y ya no acepta sugerencias.")
         };
     }
 

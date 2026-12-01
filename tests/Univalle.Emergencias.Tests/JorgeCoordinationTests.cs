@@ -333,13 +333,20 @@ public sealed class JorgeCoordinationTests(ITestOutputHelper output)
         var snapshot = (await new EfIncidentReader(db).GetByIdAsync(id))!;
         var audit = new EfAuditTrail(db, clock);
         var reports = new Api.Reports.IncidentFinalReportService(db, clock, audit);
-        var suggestions = new Api.Suggestions.SuggestionService(db, new DevLocationCatalog(), clock, audit);
+        var suggestions = new Api.Suggestions.SuggestionService(db, new DevLocationCatalog(), clock, audit, reports);
         Assert.Null((await suggestions.WriteAsync(snapshot, witness.UserId, "Comentario inicial", default)).ErrorCode);
         Assert.Equal(0, await reports.EnsureDueReportsAsync());
         clock.Now += TimeSpan.FromHours(closeEarly ? 1 : 6);
-        if (closeEarly) Assert.IsType<NoContentResult>(await assigned.CloseMailbox(id, default));
+        if (closeEarly)
+        {
+            var reader = new EfIncidentReader(db);
+            Assert.IsType<NoContentResult>(await assigned.CloseMailbox(id, reader, suggestions, default));
+            Assert.IsType<NoContentResult>(await assigned.CloseMailbox(id, reader, suggestions, default));
+            Assert.Equal(successor.UserId, (await db.SuggestionMailboxClosures.SingleAsync()).ClosedByUserId);
+        }
         Assert.NotNull((await suggestions.WriteAsync(snapshot, witness.UserId, "Fuera de plazo", default)).ErrorCode);
-        Assert.Equal(1, await reports.EnsureDueReportsAsync());
+        Assert.Equal(closeEarly ? 0 : 1, await reports.EnsureDueReportsAsync());
+        Assert.Single(await db.IncidentFinalReports.ToListAsync());
         Assert.Equal(0, await reports.EnsureDueReportsAsync());
         Assert.Single(db.IncidentSuggestions);
         Assert.Equal(closedAt, incident.ClosedAtUtc);
