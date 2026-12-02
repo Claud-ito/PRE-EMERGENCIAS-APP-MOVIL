@@ -4,23 +4,50 @@ using Univalle.Emergencias.Contracts.Identity;
 namespace Univalle.Emergencias.Contracts.Locations;
 
 /// <summary>
-/// RF18: ubicación durante un incidente activo. Solo se comparte con permiso voluntario y con la app en primer
-/// plano; se guarda únicamente el último punto de cada persona y solo SySO/Mantenimiento lo consultan.
+/// Rutas del flujo anterior por incidente, conservadas como referencia de compatibilidad. Ya no se publican;
+/// el flujo vigente usa <see cref="FireLocationRoutes"/>.
 /// </summary>
 public static class LiveLocationRoutes
 {
-    /// <summary>PUT: envía el último punto propio. DELETE: deja de compartir (<c>?reason=Stopped|Background</c>).</summary>
+    /// <summary>Ruta histórica; su acción ya no se publica.</summary>
     public static string Mine(Guid incidentId) => $"{ApiRoutes.ApiV1}/incidents/{incidentId}/live-location/me";
 
-    /// <summary>GET (SySO/Mantenimiento): último punto de cada persona, con su hora y si está desactualizado.</summary>
+    /// <summary>Ruta histórica; su acción ya no se publica.</summary>
     public static string ForIncident(Guid incidentId) => $"{ApiRoutes.ApiV1}/incidents/{incidentId}/live-locations";
 
-    /// <summary>GET (cualquier sesión): umbral vigente. PUT (SySO/Mantenimiento, apartado Ubicaciones): lo cambia.</summary>
+    /// <summary>Ruta histórica de configuración; ya no se publica ni se usa en la aplicación.</summary>
     public const string Settings = ApiRoutes.ApiV1 + "/location-settings";
 }
 
+/// <summary>Rastreo global que se activa mientras exista al menos un incendio abierto.</summary>
+public static class FireLocationRoutes
+{
+    public const string ActiveIncidents = ApiRoutes.ApiV1 + "/fire-location/active-incidents";
+    public static string Mine(Guid incidentId) => $"{ApiRoutes.ApiV1}/fire-location/incidents/{incidentId}/me";
+    public const string Map = ApiRoutes.ApiV1 + "/fire-location/map";
+}
+
+public sealed record ActiveFireIncidentSet(Guid[] IncidentIds);
+
+/// <summary>Una ubicación mostrada como punto azul en el mapa global.</summary>
+public sealed record FireLocationMapPoint(
+    Guid UserId,
+    string Username,
+    UserRole Role,
+    double Latitude,
+    double Longitude,
+    double? AccuracyMeters,
+    DateTimeOffset CapturedAtUtc,
+    DateTimeOffset ReceivedAtUtc);
+
+public sealed record FireLocationMapResponse(
+    bool IsTrackingActive,
+    int ActiveFireCount,
+    FireLocationMapPoint[] Locations);
+
 public static class LiveLocationRules
 {
+    /// <summary>Valores históricos; el flujo vigente no calcula ni muestra inactividad.</summary>
     public const int DefaultStaleAfterMinutes = 5;
     public const int MinStaleAfterMinutes = 1;
     public const int MaxStaleAfterMinutes = 60;
@@ -37,9 +64,9 @@ public static class LiveLocationErrorCodes
 
 public enum LiveLocationStopReason
 {
-    /// <summary>La persona pulsó Detener o retiró el permiso.</summary>
+    /// <summary>Valor histórico del flujo anterior.</summary>
     Stopped,
-    /// <summary>La app pasó a segundo plano o se cerró.</summary>
+    /// <summary>Valor histórico del flujo anterior.</summary>
     Background
 }
 
@@ -64,6 +91,7 @@ public sealed record ShareLiveLocationRequest(
     bool Consent,
     bool Foreground);
 
+/// <summary>Respuesta histórica del mapa por incidente; el mapa actual usa FireLocationMapPoint.</summary>
 public sealed record LiveLocationView(
     Guid IncidentId,
     Guid UserId,
@@ -78,7 +106,7 @@ public sealed record LiveLocationView(
     bool IsStale,
     string StatusMessage);
 
-/// <summary>Configuración del apartado Ubicaciones. Por defecto, cinco minutos.</summary>
+/// <summary>Configuración histórica de inactividad; el flujo actual no la consulta.</summary>
 public sealed record LocationSettingsView(
     int StaleAfterMinutes,
     DateTimeOffset? UpdatedAtUtc,
