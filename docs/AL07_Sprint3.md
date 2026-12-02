@@ -69,26 +69,24 @@ Ahora `DianaApiClient.Relative(route)` normaliza la ruta.
 - Respuesta por persona: `MedicalReferralRecordView { person, derived, contacts[] }`.
 - El informe final la incluye como dato de solo lectura en `medicalReferrals`. Auditoría: `medical-referral.create` y `medical-referral.update`.
 
-## 6. RF18 · Ubicación durante el incidente (contrato a validar con Jorge)
+## 6. RF18 · Seguimiento global durante incendios
 
 | Método | Ruta | Quién |
 |---|---|---|
-| PUT | `api/v1/incidents/{id}/live-location/me` | Cualquier sesión, solo con incidente **Activo** |
-| DELETE | `api/v1/incidents/{id}/live-location/me?reason=Stopped\|Background` | La misma persona |
-| GET | `api/v1/incidents/{id}/live-locations` | SySO / Mantenimiento |
-| GET | `api/v1/location-settings` | Cualquier sesión |
-| PUT | `api/v1/location-settings` `{ staleAfterMinutes }` (1–60) | SySO / Mantenimiento (apartado Ubicaciones) |
+| GET | `api/v1/fire-location/active-incidents` | Cuenta activa con permiso para recibir avisos |
+| PUT | `api/v1/fire-location/incidents/{id}/me` | Cuenta activa con permiso para recibir avisos, para un incendio abierto |
+| GET | `api/v1/fire-location/map` | Solo SySO/Mantenimiento que esté de turno |
 
-- **Cuerpo del PUT**: `ShareLiveLocationRequest { latitude, longitude, accuracyMeters?, capturedAtUtc?, consent, foreground }`.
-  - `consent` y `foreground` deben ser `true`. Si no: 403 `location_consent_required` o 409 `location_foreground_required`.
-- **Qué se guarda**: solo el último punto por persona e incidente. Un punto más antiguo que llegue tarde no reemplaza al último.
-- **Al detener**: la app llama a DELETE al pulsar Detener, al retirar el permiso o al pasar a segundo plano.
-  - Los puntos capturados antes de esa hora se rechazan con 409 `location_capture_after_stop`.
-  - Con el incidente cerrado se rechazan con 409 `incident_not_active`.
-- **Lo que ve SySO**: `LiveLocationView { username, role, latitude, longitude, accuracyMeters, capturedAtUtc, receivedAtUtc, state, isStale, statusMessage }`.
-  - `state` vale `Sharing | Stopped | Background | IncidentClosed`.
-  - `isStale` es verdadero cuando pasó el umbral (5 minutos por defecto), la persona dejó de compartir o el incidente está cerrado.
-- **Auditoría**: inicio, detención, consulta y cambio del umbral.
+- El rastreo se activa mientras exista al menos un incendio abierto. También cuenta un reporte de Incendio agregado como aporte a un incidente activo de otro tipo.
+- La aplicación consulta los incendios activos mientras está abierta. Para cada período continuo pregunta una vez a cada cuenta si desea compartir y después solicita el permiso de ubicación del dispositivo. Rechazarlo no genera un punto.
+- El cuerpo del PUT es `ShareLiveLocationRequest { latitude, longitude, accuracyMeters?, capturedAtUtc?, consent, foreground }`. Ambos valores deben ser `true`.
+- La aplicación manda cada punto a los incendios activos. La base conserva el último punto por persona e incendio; el mapa agrupa esos datos y muestra un solo punto azul por persona.
+- El mapa se actualiza cada cinco segundos. SySO y Mantenimiento pueden abrir la pantalla; la API solo entrega ubicaciones al encargado del turno vigente.
+- Al cerrarse el último incendio, la aplicación deja de enviar puntos y el mapa queda vacío. Los últimos puntos se conservan en la base asociados a sus incidentes, pero no se muestran en el mapa cerrado.
+- No se calcula un umbral de inactividad ni se muestran puntos rojos. El mapa indica la hora de la última ubicación recibida.
+- El mapa usa OpenFreeMap y MapLibre; necesita conexión a internet para cargar el mapa base.
+- La solicitud automática llega a la aplicación cuando está abierta. Si estaba cerrada, aparecerá cuando la persona la vuelva a abrir; no hay integración de notificaciones push.
+- Las rutas anteriores por incidente y el ajuste del umbral dejaron de exponerse. Los puntos históricos siguen guardados en la tabla existente.
 
 ## 7. RF21 · Informe final a las 6 horas o al cerrar el buzón
 
@@ -114,9 +112,9 @@ Ahora `DianaApiClient.Relative(route)` normaliza la ruta.
 - **Informe y PDF**: número del informe, sugerencias y derivaciones en solo lectura.
 - **Ficha Externa**: sección "Derivación" con la lista de llamadas y el formulario.
 - **Ubicación**:
-  - Consentimiento explícito; enviar solo con la app en primer plano y llamar a DELETE al ir a segundo plano.
-  - Vista de SySO con el estado y "desactualizado".
-  - El ajuste de minutos va en el apartado Ubicaciones.
+  - La app consulta incendios activos, pide permiso por período de incendios y comparte mientras está abierta.
+  - El mapa global presenta un punto azul por persona y solo devuelve datos al encargado de turno.
+  - Cuando no hay incendios abiertos, el mapa queda vacío y no hay umbral ni puntos rojos.
 
 ## Para Jorge
 
@@ -133,8 +131,8 @@ dotnet run --project tests/Univalle.Emergencias.Diana.Checks
 
 - Pruebas nuevas: `Al07Sprint3Tests` (RF14, RF21 y RF18), `IdentityTests` (registro, eliminación masiva, correo con cuenta de Comunidad), `ApiCompositionTests` y `SuggestionTests`.
 - Con `UNIVALLE_TEST_SQLSERVER` definido también corren las pruebas de SQL Server. Resultado: 82 pruebas y 68 comprobaciones correctas.
-- **Prueba manual realizada** sobre una base nueva (`UnivalleEmergenciasS3`):
+- **Pruebas manuales previas** sobre una base nueva (`UnivalleEmergenciasS3`):
   - Lista y cierre del buzón: el testigo recibe 403; SySO cierra y se crea el informe N.º 1.
-  - Ubicación: compartir, verla como SySO, pasar a segundo plano (queda desactualizada) y rechazo con el incidente cerrado.
   - Ficha Externa con derivación: el médico registra, SySO recibe 403 al registrar pero puede leer.
   - Documento PDF de la ficha: 200, y 404 con mensaje claro si no existe.
+- **Pendiente de validar manualmente en dispositivos**: abrir la aplicación en dos cuentas, iniciar un incendio, aceptar ubicación en una cuenta, observar el punto azul desde la cuenta encargada del turno y confirmar que el mapa quede vacío al cerrar todos los incendios.
