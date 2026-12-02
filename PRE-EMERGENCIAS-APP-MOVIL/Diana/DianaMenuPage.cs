@@ -13,7 +13,7 @@ public sealed class DianaMenuPage : ContentPage
         var user = await session.GetCurrentAsync();
         if (user is null || !user.IsActive) { menu.Add(new Label { Text = "Inicia sesión con una cuenta activa para continuar." }); return; }
         if (user.Role is UserRole.SySO or UserRole.Mantenimiento) {
-            Add(user, PermissionCodes.CoordinateAssignedIncident, "Ubicaciones", "location-settings");
+            Add(user, PermissionCodes.CoordinateAssignedIncident, "Mapa de ubicaciones", "fire-location-map");
             Add(user, PermissionCodes.ManageSupportContacts, "Contactos y Módulos", "diana-contacts");
         }
         if (user.Role == UserRole.LiderBrigada) Add(user, PermissionCodes.ReceiveNotifications, "Módulo y Miembros", "leader-structure");

@@ -474,10 +474,6 @@ public partial class CoordinatedIncidentsPage : ContentPage
             var operations = new Button { Text = "Operaciones del incidente" };
             operations.Clicked += async (_, _) => await OpenOperationsAsync(incident.IncidentId);
             content.Add(operations);
-            var location = new Button { Text = "Ubicación del incidente" };
-            location.Clicked += async (_, _) => await Shell.Current.GoToAsync("incident-location",
-                new ShellNavigationQueryParameters { ["incidentId"] = incident.IncidentId });
-            content.Add(location);
         }
 
         return new Border { Padding = 14, Content = content };

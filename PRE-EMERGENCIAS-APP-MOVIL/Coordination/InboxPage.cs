@@ -122,13 +122,6 @@ public sealed class InboxPage : ContentPage
             };
             rows.Add(notify);
         }
-        if (item.Type is "incident.auto" or "incident.manual" or "incident.members" or "incident.specialty" or "incident.order")
-        {
-            var location = new Button { Text = "Ubicación del incidente" };
-            location.Clicked += async (_, _) => await Shell.Current.GoToAsync("incident-location",
-                new ShellNavigationQueryParameters { ["incidentId"] = item.IncidentId });
-            rows.Add(location);
-        }
         if (item.ReadAtUtc.HasValue) { rows.Add(new Label { Text = "Leído" }); return; }
         var read = new Button { Text = "Marcar como leído" };
         read.Clicked += async (_, _) =>

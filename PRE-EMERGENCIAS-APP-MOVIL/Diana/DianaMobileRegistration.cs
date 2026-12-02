@@ -10,10 +10,8 @@ public static class DianaMobileRegistration
         services.AddSingleton<DianaApiClient>();
         services.AddTransient<DianaMenuPage>(); services.AddTransient<LocationsPage>();
         services.AddTransient<ContactsPage>(); services.AddTransient<BrigadesPage>(); services.AddTransient<InjuryRecordsPage>();
-        services.AddTransient<IncidentLocationPage>();
-        services.AddTransient<LiveLocationSettingsPage>();
-        Routing.RegisterRoute("incident-location", typeof(IncidentLocationPage));
-        Routing.RegisterRoute("location-settings", typeof(LiveLocationSettingsPage));
+        services.AddTransient<FireLocationMapPage>();
+        Routing.RegisterRoute("fire-location-map", typeof(FireLocationMapPage));
         services.AddTransient<ResponderModulePage>();
         Routing.RegisterRoute("responder-module", typeof(ResponderModulePage));
         services.AddTransient<LeaderStructurePage>();
