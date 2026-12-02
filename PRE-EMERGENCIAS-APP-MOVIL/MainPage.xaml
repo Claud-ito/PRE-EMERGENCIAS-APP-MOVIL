@@ -6,14 +6,17 @@
     Title="Inicio">
     <ScrollView>
         <VerticalStackLayout Padding="24,32" Spacing="18">
-            <Label
-                Text="UNIVALLE Emergencias"
-                Style="{StaticResource Headline}"
-                SemanticProperties.HeadingLevel="Level1" />
-            <Label
-                Text="Conexión al servicio"
-                FontSize="18"
-                HorizontalTextAlignment="Center" />
+            <Border Stroke="#292123" BackgroundColor="#191517" Padding="20,16">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <VerticalStackLayout VerticalOptions="Center" Spacing="5">
+                        <Label Text="AUXIRED" FontSize="32" FontAttributes="Bold" TextColor="#FFF2D8"
+                               SemanticProperties.HeadingLevel="Level1" />
+                        <Label Text="UNIVALLE · Emergencias" FontSize="14" TextColor="#F4C7BC" />
+                    </VerticalStackLayout>
+                    <Image Grid.Column="1" Source="auxired_marca.png" WidthRequest="92" HeightRequest="76" Aspect="AspectFit" />
+                </Grid>
+            </Border>
+            <Label Text="Conexión al servicio" FontSize="22" FontAttributes="Bold" />
             <Label
                 Text="Ingresa la dirección del servidor y comprueba que esté disponible."
                 HorizontalTextAlignment="Center" />
