@@ -1,4 +1,7 @@
+using System.Text.Json;
 using Microsoft.Maui.ApplicationModel;
+using Microsoft.Maui.Devices.Sensors;
+using Microsoft.Maui.Storage;
 using PRE_EMERGENCIAS_APP_MOVIL.Diana;
 using PRE_EMERGENCIAS_APP_MOVIL.Identity;
 using PRE_EMERGENCIAS_APP_MOVIL.Incidents;
@@ -6,6 +9,7 @@ using PRE_EMERGENCIAS_APP_MOVIL.Suggestions;
 using Univalle.Emergencias.Contracts.Common;
 using Univalle.Emergencias.Contracts.Identity;
 using Univalle.Emergencias.Contracts.Incidents;
+using Univalle.Emergencias.Contracts.Locations;
 
 namespace PRE_EMERGENCIAS_APP_MOVIL;
 
@@ -18,7 +22,9 @@ public partial class AppShell : Shell
     private readonly Tab _usersTab;
     private readonly Tab _inboxTab;
     private readonly Coordination.CoordinationClient _coordination;
+    private readonly DianaApiClient _locationApi;
     private CancellationTokenSource? _foregroundAlerts;
+    private CancellationTokenSource? _fireLocationMonitor;
     private bool _active;
     private readonly Tab _turnTab;
     private readonly Tab _suggestionsTab;
@@ -32,6 +38,7 @@ public partial class AppShell : Shell
         DianaMenuPage dianaMenuPage,
         UsersPage usersPage,
         Coordination.CoordinationClient coordination,
+        DianaApiClient locationApi,
         Coordination.InboxPage inbox,
         Coordination.TurnPage turns,
         SuggestionsPage suggestionsPage)
@@ -39,6 +46,7 @@ public partial class AppShell : Shell
         InitializeComponent();
         _session = session;
         _coordination = coordination;
+        _locationApi = locationApi;
 
         var root = new FlyoutItem { Route = "root" };
         root.Items.Add(CreateTab("Cuenta", "account", accountPage));
@@ -69,6 +77,7 @@ public partial class AppShell : Shell
         {
             await _session.RestoreAsync();
             UpdateTabs();
+            MonitorAlerts();
         };
     }
 
@@ -88,12 +97,153 @@ public partial class AppShell : Shell
     private void MonitorAlerts()
     {
         _foregroundAlerts?.Cancel();
+        _fireLocationMonitor?.Cancel();
         _inboxTab.Title = "Avisos";
         _coordinatedTab.Title = "Incidentes";
         if (!_active || _session.CurrentUser?.Permissions.Contains(PermissionCodes.ReceiveNotifications) != true) return;
         _foregroundAlerts = new();
         _ = WatchInboxAsync(_foregroundAlerts);
+        _fireLocationMonitor = new();
+        _ = WatchFireLocationsAsync(_fireLocationMonitor);
     }
+
+    /// <summary>
+    /// Consulta incendios activos mientras la app está abierta. Si la persona acepta, envía su último punto
+    /// a los incendios abiertos y conserva un solo punto visible por usuario en el mapa.
+    /// </summary>
+    private async Task WatchFireLocationsAsync(CancellationTokenSource source)
+    {
+        var ct = source.Token;
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    var user = _session.CurrentUser;
+                    if (user is null || !user.IsActive)
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                        continue;
+                    }
+
+                    var active = await _locationApi.GetAsync<ActiveFireIncidentSet>(FireLocationRoutes.ActiveIncidents);
+                    ct.ThrowIfCancellationRequested();
+                    if (_session.CurrentUser?.UserId != user.UserId)
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                        continue;
+                    }
+
+                    var incidentIds = active.IncidentIds.Distinct().ToArray();
+                    var stateKey = FireLocationConsentKey(user.UserId);
+                    if (incidentIds.Length == 0)
+                    {
+                        Preferences.Default.Remove(stateKey);
+                    }
+                    else
+                    {
+                        var saved = LoadFireLocationConsent(stateKey);
+                        var sameTrackingWindow = saved is not null
+                            && incidentIds.Any(id => saved.IncidentIds.Contains(id));
+                        if (!sameTrackingWindow)
+                        {
+                            var accepted = await ConfirmLocationSharingAsync(ct);
+                            ct.ThrowIfCancellationRequested();
+                            var permissionGranted = false;
+                            if (accepted)
+                            {
+                                try
+                                {
+                                    permissionGranted = await Permissions.RequestAsync<Permissions.LocationWhenInUse>()
+                                        == PermissionStatus.Granted;
+                                }
+                                catch (Exception ex) when (ex is PermissionException or FeatureNotSupportedException
+                                    or InvalidOperationException)
+                                {
+                                    System.Diagnostics.Debug.WriteLine($"Permiso de ubicación: {ex.GetType().Name}");
+                                }
+                            }
+
+                            saved = new FireLocationConsentState(incidentIds, permissionGranted);
+                        }
+                        else
+                        {
+                            saved = new FireLocationConsentState(
+                                saved!.IncidentIds.Concat(incidentIds).Distinct().ToArray(), saved.Accepted);
+                        }
+
+                        SaveFireLocationConsent(stateKey, saved);
+                        if (saved.Accepted
+                            && await Permissions.CheckStatusAsync<Permissions.LocationWhenInUse>() == PermissionStatus.Granted)
+                        {
+                            var point = await Geolocation.Default.GetLocationAsync(
+                                new GeolocationRequest(GeolocationAccuracy.Medium, TimeSpan.FromSeconds(8)), ct);
+                            if (point is not null && !ct.IsCancellationRequested)
+                            {
+                                var request = new ShareLiveLocationRequest(point.Latitude, point.Longitude,
+                                    point.Accuracy, point.Timestamp, Consent: true, Foreground: true);
+                                foreach (var incidentId in incidentIds)
+                                {
+                                    ct.ThrowIfCancellationRequested();
+                                    try
+                                    {
+                                        await _locationApi.SendAsync(HttpMethod.Put,
+                                            FireLocationRoutes.Mine(incidentId), request);
+                                    }
+                                    catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException)
+                                    {
+                                        System.Diagnostics.Debug.WriteLine($"Envío de ubicación: {ex.GetType().Name}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+                catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException
+                    or JsonException or FeatureNotSupportedException or FeatureNotEnabledException or PermissionException)
+                {
+                    System.Diagnostics.Debug.WriteLine($"Seguimiento de incendio: {ex.GetType().Name}");
+                }
+
+                await Task.Delay(TimeSpan.FromSeconds(10), ct);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        finally
+        {
+            if (_fireLocationMonitor == source) _fireLocationMonitor = null;
+            source.Dispose();
+        }
+    }
+
+    private async Task<bool> ConfirmLocationSharingAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var page = CurrentPage;
+        if (page is null) return false;
+
+        return await MainThread.InvokeOnMainThreadAsync(() => page.DisplayAlertAsync(
+            "Incendio activo",
+            "¿Permites compartir tu ubicación mientras haya un incendio activo? El encargado de turno de SySO o Mantenimiento podrá verla en el mapa.",
+            "Compartir ubicación", "Ahora no"));
+    }
+
+    private static string FireLocationConsentKey(Guid userId) => $"fire-location.consent.v1.{userId:N}";
+
+    private static FireLocationConsentState? LoadFireLocationConsent(string key)
+    {
+        var json = Preferences.Default.Get(key, string.Empty);
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try { return JsonSerializer.Deserialize<FireLocationConsentState>(json); }
+        catch (JsonException) { return null; }
+    }
+
+    private static void SaveFireLocationConsent(string key, FireLocationConsentState state) =>
+        Preferences.Default.Set(key, JsonSerializer.Serialize(state));
+
+    private sealed record FireLocationConsentState(Guid[] IncidentIds, bool Accepted);
 
     private async Task WatchInboxAsync(CancellationTokenSource source)
     {
