@@ -63,15 +63,15 @@ public sealed class LocationTrackingSettingsConfiguration : IEntityTypeConfigura
 }
 
 /// <summary>
-/// RF18. La app envía el último punto solo con permiso voluntario y en primer plano; al detener, retirar el
-/// permiso o pasar a segundo plano llama a DELETE y los puntos capturados antes de esa hora se descartan.
-/// SySO/Mantenimiento ven el último punto y su hora; pasado el umbral configurado se marca desactualizado.
+/// Comportamiento anterior de RF18, conservado solo para compatibilidad con pruebas y datos existentes.
+/// Sus acciones no se publican; el flujo actual está en <see cref="FireLocationTrackingController"/>.
 /// </summary>
 [ApiController]
 public sealed class LiveLocationsController(AppDbContext db, IServerClock clock, IAuditTrail audit) : ControllerBase
 {
     [HttpPut("api/v1/incidents/{incidentId:guid}/live-location/me")]
     [RequirePermission]
+    [NonAction]
     public async Task<IActionResult> Share(Guid incidentId, ShareLiveLocationRequest request, CancellationToken ct)
     {
         var actor = Actor;
@@ -124,6 +124,7 @@ public sealed class LiveLocationsController(AppDbContext db, IServerClock clock,
 
     [HttpDelete("api/v1/incidents/{incidentId:guid}/live-location/me")]
     [RequirePermission]
+    [NonAction]
     public async Task<IActionResult> Stop(Guid incidentId, LiveLocationStopReason reason = LiveLocationStopReason.Stopped,
         CancellationToken ct = default)
     {
@@ -140,6 +141,7 @@ public sealed class LiveLocationsController(AppDbContext db, IServerClock clock,
 
     [HttpGet("api/v1/incidents/{incidentId:guid}/live-locations")]
     [DianaAccess(PermissionCodes.CoordinateAssignedIncident)]
+    [NonAction]
     public async Task<IActionResult> List(Guid incidentId, CancellationToken ct)
     {
         if (!await db.Incidents.AnyAsync(x => x.IncidentId == incidentId, ct))
@@ -154,10 +156,12 @@ public sealed class LiveLocationsController(AppDbContext db, IServerClock clock,
 
     [HttpGet("api/v1/location-settings")]
     [RequirePermission]
+    [NonAction]
     public async Task<IActionResult> GetSettings(CancellationToken ct) => Ok(await SettingsViewAsync(ct));
 
     [HttpPut("api/v1/location-settings")]
     [DianaAccess(PermissionCodes.ManageLocations)]
+    [NonAction]
     public async Task<IActionResult> UpdateSettings(UpdateLocationSettingsRequest request, CancellationToken ct)
     {
         if (request.StaleAfterMinutes is not { } minutes
