@@ -12,6 +12,7 @@
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
+    <PackageReference Include="Swashbuckle.AspNetCore.SwaggerUI" Version="11.0.1" />
     <ProjectReference Include="..\Univalle.Emergencias.Contracts\Univalle.Emergencias.Contracts.csproj" />
   </ItemGroup>
 </Project>
